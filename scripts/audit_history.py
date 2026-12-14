@@ -16,7 +16,10 @@ def identity(source, item):
         rule = re.sub(r" (VERIFICADO E ATIVO|detectado no filesystem)$", "", rule)
     elif source == "checkov":
         rule = rule.split(":", 1)[0]
-    raw = json.dumps([source, rule, item["localizacao"]], ensure_ascii=False).encode()
+    parts = [source, rule, item["localizacao"]]
+    if item.get("coluna") is not None:
+        parts.append(item["coluna"])
+    raw = json.dumps(parts, ensure_ascii=False).encode()
     return source + ":" + hashlib.sha256(raw).hexdigest()
 
 
@@ -43,6 +46,12 @@ def prior_index(items):
 
 
 def reconcile(item, incoming, source_changed):
+    if incoming.coluna is not None:
+        item["coluna"] = incoming.coluna
+    latest = incoming.descricao.strip()
+    if item.get("descricao_origem") == item["descricao"]:
+        item["descricao"] = latest
+    item["descricao_origem"] = latest
     item["origem_id"] = incoming.origem_id
     item.setdefault("chave", incoming.origem_id)
     previous = item.get("severidade_origem", item["severidade"].lower())

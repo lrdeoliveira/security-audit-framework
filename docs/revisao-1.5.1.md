@@ -1,5 +1,10 @@
 # Revisão da CLI na v1.5.1
 
+**Atualização da v1.5.2** — Os seis casos abaixo foram corrigidos e receberam
+testes de regressão em `scripts/test_records.py`. Os resultados a seguir
+descrevem o comportamento da versão anterior. Consulte as [orientações de
+migração](../README.md#atualização-para-a-versão-152).
+
 Em 14 de dezembro de 2026, a revisão do commit `6a21097` identificou seis
 casos fora da suíte existente. O uso do laudo para encerrar pendências requer
 revisão manual dos retestes e das ocorrências agrupadas até a correção dos

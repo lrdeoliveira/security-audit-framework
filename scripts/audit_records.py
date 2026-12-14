@@ -67,7 +67,7 @@ def compare(before, after):
             group = "novos" if b else "ausentes"
         else:
             changes = {k: [a.get(k), b.get(k)] for k in ("status", "severidade", "reteste", "cvss", "titulo", "localizacao",
-                                                         "impacto", "descricao", "remediacao")
+                                                         "impacto", "descricao", "descricao_origem", "remediacao")
                        if a.get(k) != b.get(k)}
             group = "alterados" if changes else "inalterados"
             entry["mudancas"] = changes

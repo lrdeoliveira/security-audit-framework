@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 audit_tool.py — Ferramenta unificada de automação do Security Audit Framework
-v1.5.1 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
+v1.5.2 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
 
 Comandos:
   ingest    Ingere saídas brutas de scanners (semgrep, trivy, gitleaks, trufflehog, checkov, osv)
@@ -44,7 +44,7 @@ except ImportError:
 
 
 # ==============================================================================
-# Constantes e Vocabulário Controlado (AUDITORIA.md v1.5.1)
+# Constantes e Vocabulário Controlado (AUDITORIA.md v1.5.2)
 # ==============================================================================
 
 VALID_SEVERITIES = {"critico", "alto", "medio", "baixo", "info"}
@@ -61,7 +61,7 @@ SEVERITY_ORDER = {
     "info": 4,
 }
 
-FRAMEWORK_VERSION = "1.5.1"
+FRAMEWORK_VERSION = "1.5.2"
 
 
 # ==============================================================================
@@ -126,6 +126,7 @@ class Finding:
     conformidade: Dict[str, Optional[str]] = field(default_factory=dict)
 
     origem_id: str = ""
+    coluna: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         d = {
@@ -161,7 +162,10 @@ class Finding:
             "data_correcao": self.data_correcao,
             "reteste": self.reteste,
         }
+        if self.coluna is not None:
+            d["coluna"] = self.coluna
         if self.origem_id:
+            d["descricao_origem"] = d["descricao"]
             d.update(chave=self.origem_id, origem_id=self.origem_id, severidade_origem=self.severidade)
         return d
 
@@ -174,6 +178,9 @@ def map_semgrep_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
     check_id = result.get("check_id", "semgrep.finding")
     path = result.get("path", "")
     line = result.get("start", {}).get("line", 1)
+    column = result.get("start", {}).get("col")
+    if column is not None and (type(column) is not int or column < 1):
+        raise ValueError("Coluna inválida")
     extra = result.get("extra", {})
     msg = extra.get("message", "").strip()
     semgrep_sev = extra.get("severity", "WARNING").upper()
@@ -233,6 +240,7 @@ def map_semgrep_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
     return Finding(
         id=f"AUD-{next_id:03d}",
         titulo=title,
+        coluna=column,
         severidade=sev,
         cvss=None,
         owasp=owasp,
@@ -412,10 +420,20 @@ def ingest_raw_scans(
 
     for path in sorted(raw_dir.glob("*.json")):
         try:
-            for finding in read_records(path):
+            records = read_records(path)
+            if path.stem == "semgrep":
+                # Uma ocorrência antiga sem coluna só pode migrar uma vez.
+                records = sorted(records, key=lambda f: f.coluna or 0)
+            for finding in records:
                 if skip_vendor and any(part in finding.localizacao for part in ("vendor/", "node_modules/", ".git/")):
                     continue
-                key = audit_history.identity(path.stem, finding.to_dict())
+                fields = finding.to_dict()
+                key = audit_history.identity(path.stem, fields)
+                if finding.coluna is not None and key not in previous:
+                    fields.pop("coluna")
+                    legacy = audit_history.identity(path.stem, fields)
+                    if legacy in previous and legacy not in seen_keys:
+                        previous[key] = previous.pop(legacy)
                 finding.origem_id = key
                 if key in seen_keys:
                     if seen_keys[key] != finding.severidade:
@@ -673,6 +691,35 @@ def validate_dates(record, label, start, end):
         yield ValidationError(label, end, f"Data anterior a {start}")
 
 
+def validate_history(events, fid):
+    if not isinstance(events, list):
+        yield ValidationError(fid, "historico", "Histórico deve ser uma lista")
+        return
+    options = {
+        "motivo": {"reincidencia", "mudanca_de_severidade"},
+        "status": VALID_STATUS, "reteste": VALID_RETESTE,
+        "severidade": VALID_SEVERITIES, "severidade_origem": VALID_SEVERITIES,
+        "nova_severidade": VALID_SEVERITIES,
+    }
+    for index, event in enumerate(events):
+        field = f"historico[{index}]"
+        if not isinstance(event, dict):
+            yield ValidationError(fid, field, "Evento deve ser um mapeamento")
+            continue
+        if event.get("data") is None:
+            yield ValidationError(fid, field, "Evento sem data")
+        for error in validate_dates(event, fid, "data_correcao", "data"):
+            yield ValidationError(fid, f"{field}.{error.field}", error.message)
+        for name, choices in options.items():
+            if str(event.get(name)).lower() not in choices:
+                yield ValidationError(fid, f"{field}.{name}", "Valor ausente ou inválido")
+        if event.get("cvss") is not None:
+            try:
+                validate_cvss(event["cvss"])
+            except ValueError as exc:
+                yield ValidationError(fid, f"{field}.cvss", str(exc))
+
+
 def validate_data(data, *, check_summary=True):
     errors = []
     if not isinstance(data, dict):
@@ -687,9 +734,10 @@ def validate_data(data, *, check_summary=True):
     if not isinstance(meta, dict):
         errors.append(ValidationError("meta", "meta", "Bloco 'meta' ausente ou inválido"))
     else:
-        for req in ["produto", "data_inicio"]:
-            if not meta.get(req):
-                errors.append(ValidationError("meta", req, f"Campo obrigatório '{req}' ausente"))
+        if not isinstance(meta.get("produto"), str) or not meta["produto"].strip():
+            errors.append(ValidationError("meta", "produto", "Informe texto não vazio. Use aspas para nomes que pareçam datas."))
+        if not meta.get("data_inicio"):
+            errors.append(ValidationError("meta", "data_inicio", "Data de início obrigatória"))
 
         errors.extend(validate_dates(meta, "meta", "data_inicio", "data_fim"))
 
@@ -715,8 +763,11 @@ def validate_data(data, *, check_summary=True):
         known_ids.add(str(fid))
 
         errors.extend(validate_dates(item, str(fid), "data_descoberta", "data_correcao"))
-        if "historico" in item and not isinstance(item["historico"], list):
-            errors.append(ValidationError(str(fid), "historico", "Histórico deve ser uma lista"))
+        errors.extend(validate_history(item.get("historico", []), str(fid)))
+        if "coluna" in item and (type(item["coluna"]) is not int or item["coluna"] < 1):
+            errors.append(ValidationError(str(fid), "coluna", "Coluna deve ser um inteiro positivo"))
+        if "severidade_origem" in item and str(item["severidade_origem"]) not in VALID_SEVERITIES:
+            errors.append(ValidationError(str(fid), "severidade_origem", "Severidade de origem inválida"))
 
         # Severidade
         sev = str(item.get("severidade", "")).lower()
@@ -742,6 +793,8 @@ def validate_data(data, *, check_summary=True):
 
         # Reteste
         ret = str(item.get("reteste", "")).lower()
+        if st == "corrigido" and ret == "reprovado":
+            errors.append(ValidationError(str(fid), "reteste", "Reteste reprovado exige reabertura do achado corrigido"))
         if ret not in VALID_RETESTE:
             errors.append(ValidationError(str(fid), "reteste", f"Reteste inválido '{ret}'. Opções: {sorted(VALID_RETESTE)}"))
 
@@ -751,7 +804,7 @@ def validate_data(data, *, check_summary=True):
             if not isinstance(val, str) or not val.strip():
                 errors.append(ValidationError(str(fid), req_field, f"Campo '{req_field}' deve conter texto não vazio"))
 
-        for optional in ("impacto", "poc"):
+        for optional in ("impacto", "poc", "descricao_origem"):
             if item.get(optional) is not None and not isinstance(item[optional], str):
                 errors.append(ValidationError(str(fid), optional, f"Campo '{optional}' deve ser texto ou null"))
 
@@ -930,7 +983,12 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         owasp = literal(a.get("owasp", "N/A"))
         cwe = literal(a.get("cwe", "N/A"))
         loc = literal(a.get("localizacao", "N/A"))
+        if a.get("coluna"):
+            loc += f":{a['coluna']}"
         desc = literal(a.get("descricao", "").strip())
+        latest = a.get("descricao_origem")
+        if latest and latest.strip() != a.get("descricao", "").strip():
+            desc += "\n\n#### Última descrição da origem\n" + literal(latest)
         poc = (a.get("poc") or "").strip()
         impact = literal((a.get("impacto") or "").strip())
         remed = literal(a.get("remediacao", "").strip())
@@ -1040,7 +1098,7 @@ def execute_report(args: argparse.Namespace) -> int:
         markdown = generate_markdown_report(data)
         render = {"html": render_html, "pdf": render_pdf, "md": str}
         write_atomic(output_file, render[args.format](markdown))
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         print(f"ERRO ao gravar laudo: {exc}", file=sys.stderr)
         return 1
 
@@ -1134,7 +1192,7 @@ def execute_select(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="audit_tool.py — Automação do Security Audit Framework v1.5.1",
+        description="audit_tool.py — Automação do Security Audit Framework v1.5.2",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)

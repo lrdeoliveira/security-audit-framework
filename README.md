@@ -4,7 +4,7 @@ Framework de auditoria de segurança (pentest assistido) para aplicações web,
 infraestrutura e sistemas com **IA / LLM / MCP**. Orientado a prompts +
 automação de alto rendimento, organizado em 4 pilares mais um orquestrador.
 
-> Versão **1.5.1** — metodologia prompt-driven com automação CLI, ingestão concorrente,
+> Versão **1.5.2** — metodologia prompt-driven com automação CLI, ingestão concorrente,
 > validação de schema e geração de laudos. Alinhada ao OWASP LLM Top 10 **2025**,
 > OWASP ASVS **5.0** e CVSS **4.0** (ver [`CHANGELOG.md`](CHANGELOG.md)).
 
@@ -35,7 +35,7 @@ python -m pip install -r requirements.txt
 make test
 ```
 
-## Fluxo Automatizado v1.5.1
+## Fluxo Automatizado v1.5.2
 
 ```
 make scan (paralelo) ──> make ingest (achados.yaml) ──> DAST/IA ──> make validate ──> make report
@@ -89,6 +89,31 @@ inclusive as que permanecerem em zero.
   Confira o código de saída antes de distribuir o arquivo.
 - O plano de remediação lista rascunhos e confirmados de severidade baixa a
   crítica. Corrigidos e falsos positivos permanecem no histórico e nas contagens.
+
+### Atualização para a versão 1.5.2
+
+- Informe `meta.produto` como texto não vazio. Use aspas se o nome se parecer com uma data.
+- Reabra achados com reteste reprovado antes de gerar o laudo. A combinação
+  `corrigido` e `reprovado` bloqueia a validação. Cada evento de `historico`
+  deve registrar data, motivo, status, reteste e severidades anterior, de origem e nova.
+- A coluna do Semgrep distingue ocorrências na mesma linha. Ao migrar uma
+  ocorrência antiga sem coluna, o importador associa seu ID à menor coluna
+  informada para a regra e o local. Confira essa associação quando houver
+  várias ocorrências. Para recuperar registros antes agrupados, reimporte a fonte original.
+- `descricao_origem` guarda o texto mais recente. A CLI atualiza `descricao`
+  automaticamente quando ainda coincide com a origem anterior. Se houver
+  revisão manual ou faltar a referência anterior, preserva o texto e mostra
+  as duas versões no laudo quando forem diferentes.
+
+Para caracteres ausentes na fonte padrão do PDF, defina `AUDIT_PDF_FONT`
+com o caminho de uma fonte TrueType local que cubra esses caracteres e
+permita incorporação. A CLI tenta usar STHeiti Light no macOS se a variável
+estiver ausente. Se faltar um glifo, a geração falha, informa o código
+Unicode e preserva o PDF anterior.
+
+```bash
+AUDIT_PDF_FONT="/caminho/fonte.ttf" make report AUDIT="$atual" FORMAT=pdf
+```
 
 ### Atualização para a versão 1.5.1
 

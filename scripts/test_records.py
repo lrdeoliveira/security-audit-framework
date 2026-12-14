@@ -357,3 +357,102 @@ class TestRecords(unittest.TestCase):
         self.assertEqual(len(new["achados"]), 1)
         self.assertEqual(new["achados"][0]["status"], "rascunho")
         self.assertEqual(len(compare(old, new)["alterados"]), 1)
+
+    def test_failed_retest_blocks_closure(self):
+        self.source.write_text(yaml.safe_dump(audit(finding(status="corrigido", reteste="reprovado"))))
+        self.assertIn("reteste", self.cli("validate", ".", code=1))
+        self.cli("report", ".", code=1)
+        self.assertFalse((self.folder / "relatorio-final.md").exists())
+
+    def test_column_identity_and_migration(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        path = raw / "semgrep.json"
+        rule = dict(check_id="demo", path="demo.py", start={"line": 2}, extra={"severity": "WARNING"})
+        path.write_text(json.dumps(dict(results=[rule])))
+        self.cli("ingest", ".")
+        for order in ((30, 1), (1, 30)):
+            rows = [dict(rule, start={"line": 2, "col": c}) for c in order]
+            path.write_text(json.dumps(dict(results=rows)))
+            self.cli("ingest", ".")
+            items = yaml.safe_load(self.source.read_text())["achados"]
+            self.assertEqual([(i["id"], i["coluna"]) for i in items], [("AUD-001", 1), ("AUD-002", 30)])
+            self.assertEqual(len({i["origem_id"] for i in items}), 2)
+        self.cli("report", ".")
+        report = (self.folder / "relatorio-final.md").read_text()
+        self.assertIn("demo.py:2:30", report)
+        self.assertIn("demo.py:2:1", report)
+
+    def test_reimport_preserves_review_and_latest_message(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        path = raw / "semgrep.json"
+        rule = dict(check_id="demo", path="demo.py", extra=dict(message="Anterior", severity="WARNING"))
+        path.write_text(json.dumps(dict(results=[rule])))
+        self.cli("ingest", ".")
+        data = yaml.safe_load(self.source.read_text())
+        data["achados"][0]["descricao"] = "Revisão manual"
+        self.source.write_text(yaml.safe_dump(data))
+        rule["extra"].update(message="Mensagem atualizada", severity="ERROR")
+        path.write_text(json.dumps(dict(results=[rule])))
+        self.cli("ingest", ".")
+        item = yaml.safe_load(self.source.read_text())["achados"][0]
+        self.assertEqual(item["descricao"], "Revisão manual")
+        self.assertIn("Mensagem atualizada", item["descricao_origem"])
+        self.cli("report", ".")
+        report = (self.folder / "relatorio-final.md").read_text()
+        self.assertIn("Revisão manual", report)
+        self.assertIn("Mensagem atualizada", report)
+        item["descricao"] = item["descricao_origem"]
+        updated = yaml.safe_load(self.source.read_text())
+        updated["achados"] = [item]
+        self.source.write_text(yaml.safe_dump(updated))
+        rule["extra"]["message"] = "Nova versão"
+        path.write_text(json.dumps(dict(results=[rule])))
+        self.cli("ingest", ".")
+        self.assertIn("Nova versão", yaml.safe_load(self.source.read_text())["achados"][0]["descricao"])
+
+    def test_unicode_pdf_or_clear_error_without_data_loss(self):
+        from pypdf import PdfReader
+        from unittest.mock import patch
+        import os
+
+        data = audit()
+        data["meta"]["escopo"] = "Portal | São Paulo | 東京"
+        self.source.write_text(yaml.safe_dump(data))
+        pdf = self.folder / "relatorio-final.pdf"
+        pdf.write_bytes(b"anterior")
+        with patch.dict(os.environ, {"AUDIT_PDF_FONT": "inexistente.ttf"}):
+            result = subprocess.run([sys.executable, CLI, "report", ".", "--format", "pdf"],
+                                    cwd=self.folder, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("U+6771", result.stderr)
+        self.assertIn("AUDIT_PDF_FONT", result.stderr)
+        self.assertEqual(pdf.read_bytes(), b"anterior")
+        font = Path(os.environ.get("AUDIT_PDF_FONT", "/System/Library/Fonts/STHeiti Light.ttc"))
+        if font.is_file():
+            self.cli("report", ".", "--format", "pdf")
+            self.assertIn(data["meta"]["escopo"], PdfReader(pdf).pages[0].extract_text())
+
+    def test_product_must_be_nonempty_text(self):
+        from datetime import date
+        for product in (date(2026, 1, 1), "   ", 123, ["app"]):
+            data = audit()
+            data["meta"]["produto"] = product
+            self.source.write_text(yaml.safe_dump(data))
+            self.assertIn("produto", self.cli("validate", ".", code=1))
+            self.cli("compare", ".", ".", code=1)
+        data["meta"]["produto"] = "2026-01-01"
+        self.source.write_text(yaml.safe_dump(data))
+        self.assertEqual(json.loads(self.cli("compare", ".", "."))["produto"], "2026-01-01")
+
+    def test_history_requires_valid_events(self):
+        event = dict(data="2026-01-01", motivo="reincidencia", status="corrigido", reteste="aprovado",
+                     severidade="alto", severidade_origem="alto", nova_severidade="medio", cvss=V4)
+        for invalid in (42, {}, dict(event, data="2026-02-30"), dict(event, motivo="outro"),
+                        dict(event, severidade=[]), dict(event, nova_severidade="errada"),
+                        dict(event, status="invalido"), dict(event, cvss="sem vetor")):
+            self.source.write_text(yaml.safe_dump(audit(finding(historico=[invalid]))))
+            self.assertIn("historico[0]", self.cli("validate", ".", code=1))
+        self.source.write_text(yaml.safe_dump(audit(finding(historico=[event]))))
+        self.cli("validate", ".")

@@ -3,6 +3,13 @@
 Todas as mudanças relevantes do Security Audit Framework. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [1.5.2] — 2026-12-14
+
+- Correção dos seis casos da [revisão da v1.5.1](docs/revisao-1.5.1.md).
+- Validação de reteste, nome do produto e eventos de histórico.
+- Distinção de ocorrências por coluna e atualização da mensagem da origem sem apagar a revisão manual.
+- Fonte complementar para PDF e bloqueio de gravação quando faltam glifos.
+
 ## [1.5.1] — 2026-12-14
 
 - Identidade persistente, migração de registros e histórico de reincidências.

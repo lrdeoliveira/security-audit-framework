@@ -8,7 +8,7 @@ meta:
   data_fim: null
   auditor: "Nome do auditor"
   escopo: "URLs, repos e ambientes cobertos"
-  versao_framework: "1.5.1"
+  versao_framework: "1.5.2"
 
 resumo:
   total: 0

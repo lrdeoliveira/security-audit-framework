@@ -1,5 +1,8 @@
 """Renderização local de laudos, sem buscar recursos externos."""
 from html import escape
+import os
+from pathlib import Path
+from itertools import groupby
 from io import BytesIO
 
 from markdown_it import MarkdownIt
@@ -36,6 +39,24 @@ def render_pdf(source):
 
     for name, filename in (("Body", "Vera.ttf"), ("Head", "VeraBd.ttf")):
         pdfmetrics.registerFont(TTFont(name, filename))
+    fallback = None
+
+    def font_for(char, primary):
+        nonlocal fallback
+        if char.isspace() or pdfmetrics.getFont(primary).face.charToGlyph.get(ord(char)):
+            return primary
+        if fallback is None:
+            path = Path(os.environ.get("AUDIT_PDF_FONT", "/System/Library/Fonts/STHeiti Light.ttc"))
+            if path.is_file():
+                try:
+                    fallback = TTFont("AuditFallback", str(path))
+                except Exception as exc:
+                    raise ValueError("Fonte PDF inválida. Informe uma fonte TrueType em AUDIT_PDF_FONT.") from exc
+                pdfmetrics.registerFont(fallback)
+        if fallback and fallback.face.charToGlyph.get(ord(char)):
+            return fallback.fontName
+        raise ValueError(f"Sem glifo para U+{ord(char):04X}. Configure AUDIT_PDF_FONT com uma fonte compatível.")
+
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=46, rightMargin=46,
                             topMargin=54, bottomMargin=52, title="Laudo de auditoria")
@@ -44,7 +65,11 @@ def render_pdf(source):
     def paragraph(text, size=9, bold=False, color=navy, **options):
         style = ParagraphStyle("text", fontName="Head" if bold else "Body", fontSize=size,
                                leading=size*1.4, textColor=colors.HexColor(color), **options)
-        return Paragraph(escape(text).replace("\n", "<br/>"), style)
+        chunks = []
+        for name, chars in groupby(text, lambda ch: font_for(ch, style.fontName)):
+            value = escape("".join(chars)).replace("\n", "<br/>")
+            chunks.append(value if name == style.fontName else f'<font name="{name}">{value}</font>')
+        return Paragraph("".join(chunks), style)
 
     def page(canvas, doc):
         canvas.setFillColor(colors.HexColor(teal))
