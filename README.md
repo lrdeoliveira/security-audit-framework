@@ -57,6 +57,26 @@ make scan (paralelo) ──> make ingest (achados.yaml) ──> DAST/IA ──> 
    # Compila automaticamente achados.yaml no relatório executivo e técnico relatorio-final.md.
    ```
 
+## Integridade dos arquivos
+
+Para iniciar uma auditoria manual, copie [o modelo YAML](templates/registro-de-achado.yaml)
+para a pasta da auditoria como `achados.yaml`. Ele começa com `achados: []`.
+Ao inserir registros, atualize o total e as cinco contagens por severidade,
+inclusive as que permanecerem em zero.
+
+- `make ingest` exige a pasta `raw-scans/`, valida os registros existentes e
+  recalcula o resumo. A regravação preserva campos extras, mas remove comentários YAML.
+- `make stats` e `make report` retornam erro se a validação falhar.
+  Use `make validate AUDIT=...` para localizar os campos inválidos.
+  Avisos de formato CVSS não impedem a geração.
+- Se houver erro de validação ou gravação, o laudo anterior permanece no disco.
+  Em automações, confira o código de saída antes de distribuir o arquivo.
+- O plano de remediação lista rascunhos e confirmados de severidade baixa a
+  crítica. Corrigidos e falsos positivos permanecem no histórico e nas contagens.
+
+Para executar os testes locais, instale PyYAML no ambiente Python e rode `make test`.
+A suíte usa dados fictícios e dispensa scanners externos.
+
 ## CI/CD
 
 `ci-cd/security-audit.yml` é um template de GitHub Actions para auditoria

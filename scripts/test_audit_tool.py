@@ -4,6 +4,8 @@ test_audit_tool.py — Suíte de testes unitários e de integração para audit_
 """
 
 import json
+import subprocess
+from unittest.mock import patch
 import shutil
 import tempfile
 import unittest
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audit_tool import (
     Finding,
+    write_atomic,
     generate_markdown_report,
     ingest_raw_scans,
     map_checkov_to_finding,
@@ -34,6 +37,94 @@ class TestAuditTool(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def cli(self, command, *args):
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().with_name("audit_tool.py")), command, self.test_dir, *args],
+            capture_output=True, text=True, cwd=self.test_dir,
+        )
+
+    def test_template_starts_empty_and_valid(self):
+        template = Path(__file__).resolve().parents[1] / "templates/registro-de-achado.yaml"
+        errors, data = validate_audit_file(template)
+        self.assertEqual(errors, [])
+        self.assertEqual(data["achados"], [])
+
+    def test_invalid_input_preserves_report(self):
+        report = self.test_dir / "relatorio-final.md"
+        report.write_text("anterior")
+        source = self.test_dir / "achados.yaml"
+        for content in (None, "[", "achados: [42]", "meta: {}"):
+            with self.subTest(content=content):
+                if content is not None:
+                    source.write_text(content)
+                result = self.cli("report")
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(report.read_text(), "anterior")
+
+    def test_atomic_write_failure_preserves_original(self):
+        path = self.test_dir / "anterior.md"
+        path.write_text("original")
+        with patch.object(Path, "replace", side_effect=OSError), self.assertRaises(OSError):
+            write_atomic(path, "novo")
+        self.assertEqual(path.read_text(), "original")
+        self.assertEqual(list(self.test_dir.iterdir()), [path])
+
+    def test_ingest_requires_input_directory(self):
+        self.assertEqual(self.cli("ingest").returncode, 1)
+        self.assertFalse((self.test_dir / "achados.yaml").exists())
+
+    def test_ingest_preserves_extensions_and_recalculates_summary(self):
+        (self.test_dir / "raw-scans").mkdir()
+        source = self.test_dir / "achados.yaml"
+        source.write_text("meta: {produto: Demo, data_inicio: 2026-01-01}\nachados: []\nextra: abc")
+        result = self.cli("ingest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        errors, data = validate_audit_file(source)
+        self.assertEqual(errors, [])
+        self.assertEqual(data["extra"], "abc")
+
+    def test_invalid_yaml_blocks_ingest_and_stats(self):
+        (self.test_dir / "raw-scans").mkdir()
+        source = self.test_dir / "achados.yaml"
+        source.write_text("achados: [")
+        for command in ("ingest", "stats"):
+            result = self.cli(command)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(source.read_text(), "achados: [")
+
+    def test_report_protects_source_and_accepts_valid_data(self):
+        source = self.test_dir / "achados.yaml"
+        template = Path(__file__).resolve().parents[1] / "templates/registro-de-achado.yaml"
+        source.write_bytes(template.read_bytes())
+        self.assertEqual(self.cli("report", "-o", source).returncode, 1)
+        self.assertEqual(source.read_bytes(), template.read_bytes())
+        self.assertEqual(self.cli("report").returncode, 0)
+        self.assertIn("Resumo Executivo", (self.test_dir / "relatorio-final.md").read_text())
+
+    def test_summary_requires_all_integer_counts(self):
+        source = self.test_dir / "achados.yaml"
+        template = Path(__file__).resolve().parents[1] / "templates/registro-de-achado.yaml"
+        data = yaml.safe_load(template.read_text())
+        del data["resumo"]["alto"]
+        data["resumo"]["total"] = False
+        del data["achados"]
+        source.write_text(yaml.safe_dump(data))
+        self.assertIn("achados", [e.field for e in validate_audit_file(source)[0]])
+        data["achados"] = []
+        source.write_text(yaml.safe_dump(data))
+        self.assertEqual({e.field for e in validate_audit_file(source)[0]}, {"alto", "total"})
+
+    def test_roadmap_only_lists_open_findings(self):
+        for status in ("corrigido", "falso_positivo", "confirmado", "rascunho"):
+            with self.subTest(status=status):
+                item = dict(id="AUD-001", severidade="alto", status=status, impacto=None, poc=None)
+                report = generate_markdown_report({"achados": [item]})
+                detail, roadmap = report.split("## Roadmap")
+                self.assertIn("AUD-001", detail)
+                self.assertEqual("AUD-001" in roadmap, status in ("confirmado", "rascunho"))
 
     def test_map_semgrep(self):
         raw = {

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -368,6 +369,7 @@ def ingest_raw_scans(
     min_severity: str = "medio",
     skip_vendor: bool = True,
     dry_run: bool = False,
+    existing_data: Optional[Dict[str, Any]] = None,
 ) -> List[Finding]:
     """Lê todos os JSONs em audit_dir/raw-scans e retorna uma lista de Findings deduplicados."""
     raw_dir = audit_dir / "raw-scans"
@@ -383,23 +385,15 @@ def ingest_raw_scans(
 
     # Carregar achados já existentes se houver achados.yaml
     achados_file = audit_dir / "achados.yaml"
-    existing_meta: Dict[str, Any] = {}
-    if achados_file.is_file():
-        try:
-            with open(achados_file, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-                existing_meta = data.get("meta", {})
-                for item in data.get("achados", []):
-                    # Guardar chave de deduplicação
-                    loc = item.get("localizacao", "")
-                    title = item.get("titulo", "")
-                    seen_keys.add(f"{title}|{loc}")
-                    # Determinar maior ID numérico
-                    m = re.search(r"AUD-(\d+)", str(item.get("id", "")))
-                    if m:
-                        next_id = max(next_id, int(m.group(1)) + 1)
-        except Exception as e:
-            print(f"AVISO: não foi possível ler achados.yaml existente: {e}", file=sys.stderr)
+    if existing_data is None and achados_file.is_file():
+        with achados_file.open(encoding="utf-8") as source:
+            existing_data = yaml.safe_load(source)
+
+    for item in (existing_data or {}).get("achados", []):
+        seen_keys.add(f"{item.get('titulo', '')}|{item.get('localizacao', '')}")
+        match = re.fullmatch(r"AUD-(\d+)", str(item.get("id", "")))
+        if match:
+            next_id = max(next_id, int(match.group(1)) + 1)
 
     # 1. Semgrep
     semgrep_file = raw_dir / "semgrep.json"
@@ -530,11 +524,24 @@ def execute_ingest(args: argparse.Namespace) -> int:
     audit_dir = Path(args.audit_dir).resolve()
     print(colorize(f"==> Iniciando ingestão em: {audit_dir}", Colors.CYAN + Colors.BOLD))
 
+    if not (audit_dir / "raw-scans").is_dir():
+        print(f"ERRO: pasta raw-scans não encontrada em {audit_dir}", file=sys.stderr)
+        return 1
+
+    achados_file = audit_dir / "achados.yaml"
+    existing_data: Dict[str, Any] = {}
+    if achados_file.exists():
+        errors, existing_data = validate_audit_file(achados_file, check_summary=False)
+        if any(not e.is_warning for e in errors):
+            print("ERRO: corrija achados.yaml com validate antes da ingestão.", file=sys.stderr)
+            return 1
+
     new_findings = ingest_raw_scans(
         audit_dir=audit_dir,
         min_severity=args.min_severity,
         skip_vendor=not args.include_vendor,
         dry_run=args.dry_run,
+        existing_data=existing_data,
     )
 
     print(f"Total de novos achados pré-processados: {len(new_findings)}")
@@ -547,14 +554,8 @@ def execute_ingest(args: argparse.Namespace) -> int:
         print(colorize("\n[Dry-run] Nenhuma alteração gravada.", Colors.YELLOW))
         return 0
 
-    achados_file = audit_dir / "achados.yaml"
-    existing_data: Dict[str, Any] = {}
-    if achados_file.is_file():
-        with open(achados_file, "r", encoding="utf-8") as f:
-            existing_data = yaml.safe_load(f) or {}
-
     meta = existing_data.get("meta") or {
-        "produto": audit_dir.name.split("-")[0],
+        "produto": re.sub(r"-\d{4}-\d{2}-\d{2}$", "", audit_dir.name),
         "data_inicio": date.today().isoformat(),
         "data_fim": None,
         "auditor": "Security Audit Framework",
@@ -581,14 +582,18 @@ def execute_ingest(args: argparse.Namespace) -> int:
     }
 
     payload = {
+        **existing_data,
         "meta": meta,
         "resumo": counts,
         "cobertura": cobertura,
         "achados": all_findings,
     }
 
-    with open(achados_file, "w", encoding="utf-8") as f:
-        yaml.dump(payload, f, sort_keys=False, allow_unicode=True, indent=2)
+    try:
+        write_atomic(achados_file, yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, indent=2))
+    except OSError as exc:
+        print(f"ERRO ao gravar achados: {exc}", file=sys.stderr)
+        return 1
 
     print(colorize(f"\n[OK] achados.yaml atualizado com sucesso: {achados_file}", Colors.GREEN + Colors.BOLD))
     print(f"Estatísticas atuais: Crítico={counts['critico']}, Alto={counts['alto']}, Médio={counts['medio']}, Baixo={counts['baixo']}, Total={counts['total']}")
@@ -607,7 +612,19 @@ class ValidationError:
     is_warning: bool = False
 
 
-def validate_audit_file(file_path: Path) -> Tuple[List[ValidationError], Dict[str, Any]]:
+def write_atomic(path: Path, content: str) -> None:
+    """Só substitui o arquivo após concluir a escrita no mesmo diretório."""
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple[List[ValidationError], Dict[str, Any]]:
     errors: List[ValidationError] = []
 
     if not file_path.is_file():
@@ -635,7 +652,7 @@ def validate_audit_file(file_path: Path) -> Tuple[List[ValidationError], Dict[st
                 errors.append(ValidationError("meta", req, f"Campo obrigatório '{req}' ausente"))
 
     # Validar achados
-    achados = data.get("achados", [])
+    achados = data.get("achados")
     if not isinstance(achados, list):
         errors.append(ValidationError("achados", "achados", "Bloco 'achados' deve ser uma lista"))
         return errors, data
@@ -685,8 +702,12 @@ def validate_audit_file(file_path: Path) -> Tuple[List[ValidationError], Dict[st
         # Campos obrigatórios de conteúdo
         for req_field in ["titulo", "descricao", "remediacao", "localizacao"]:
             val = item.get(req_field)
-            if not val or not str(val).strip():
-                errors.append(ValidationError(str(fid), req_field, f"Campo '{req_field}' é obrigatório e está vazio"))
+            if not isinstance(val, str) or not val.strip():
+                errors.append(ValidationError(str(fid), req_field, f"Campo '{req_field}' deve conter texto não vazio"))
+
+        for optional in ("impacto", "poc"):
+            if item.get(optional) is not None and not isinstance(item[optional], str):
+                errors.append(ValidationError(str(fid), optional, f"Campo '{optional}' deve ser texto ou null"))
 
         # CVSS verificação de formato
         cvss = str(item.get("cvss", ""))
@@ -700,15 +721,19 @@ def validate_audit_file(file_path: Path) -> Tuple[List[ValidationError], Dict[st
             if deriva and str(deriva) not in known_ids:
                 errors.append(ValidationError(str(item.get("id")), "deriva_de", f"deriva_de referencia ID inexistente: '{deriva}'"))
 
+    # A ingestão recalcula o resumo após incorporar novos registros.
+    if not check_summary:
+        return errors, data
+
     # Validar sincronia com resumo
     resumo = data.get("resumo")
     if not isinstance(resumo, dict):
         errors.append(ValidationError("resumo", "resumo", "Bloco 'resumo' ausente ou inválido"))
     else:
         for k in ["total", "critico", "alto", "medio", "baixo", "info"]:
-            declared = resumo.get(k, 0)
+            declared = resumo.get(k)
             actual = actual_counts.get(k, 0)
-            if declared != actual:
+            if type(declared) is not int or declared != actual:
                 errors.append(ValidationError("resumo", k, f"Contagem divergente no resumo para '{k}': declarado={declared}, real={actual}"))
 
     return errors, data
@@ -827,8 +852,8 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         cwe = a.get("cwe", "N/A")
         loc = a.get("localizacao", "N/A")
         desc = a.get("descricao", "").strip()
-        poc = a.get("poc", "").strip()
-        impact = a.get("impacto", "").strip()
+        poc = (a.get("poc") or "").strip()
+        impact = (a.get("impacto") or "").strip()
         remed = a.get("remediacao", "").strip()
         reteste = str(a.get("reteste", "pendente")).upper()
 
@@ -858,12 +883,13 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
             "",
         ])
 
+    pendentes = [a for a in sorted_achados if a["status"].lower() in {"confirmado", "rascunho"}]
     lines.extend([
         "## Roadmap de Remediação por Sprint",
         "",
         "### Sprint 1 — Emergencial (Críticos)",
     ])
-    criticos = [a for a in sorted_achados if str(a.get("severidade", "")).lower() == "critico" and str(a.get("status", "")).lower() != "falso_positivo"]
+    criticos = [a for a in pendentes if str(a.get("severidade", "")).lower() == "critico"]
     if criticos:
         for a in criticos:
             lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
@@ -874,7 +900,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         "",
         "### Sprint 2 — Alta Prioridade (Altos)",
     ])
-    altos = [a for a in sorted_achados if str(a.get("severidade", "")).lower() == "alto" and str(a.get("status", "")).lower() != "falso_positivo"]
+    altos = [a for a in pendentes if str(a.get("severidade", "")).lower() == "alto"]
     if altos:
         for a in altos:
             lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
@@ -885,7 +911,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         "",
         "### Sprint 3 — Qualidade e Hardening (Médios e Baixos)",
     ])
-    medios = [a for a in sorted_achados if str(a.get("severidade", "")).lower() in ["medio", "baixo"] and str(a.get("status", "")).lower() != "falso_positivo"]
+    medios = [a for a in pendentes if str(a.get("severidade", "")).lower() in ["medio", "baixo"]]
     if medios:
         for a in medios:
             lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
@@ -916,13 +942,21 @@ def execute_report(args: argparse.Namespace) -> int:
 
     print(colorize(f"==> Compilando laudo a partir de: {achados_file}", Colors.CYAN + Colors.BOLD))
     errors, data = validate_audit_file(achados_file)
-    fatal_errors = [e for e in errors if not e.is_warning]
-    if fatal_errors:
-        print(colorize(f"AVISO: {len(fatal_errors)} erros de validação detectados. O laudo será gerado, mas revise os erros com 'audit_tool.py validate'.", Colors.YELLOW))
+    if any(not error.is_warning for error in errors):
+        print("ERRO: laudo não gerado. Corrija os erros de validação.", file=sys.stderr)
+        for error in errors:
+            print(f"  [{error.finding_id}] {error.field}: {error.message}", file=sys.stderr)
+        return 1
 
-    report_md = generate_markdown_report(data)
-    with open(output_file, "w", encoding="utf-8") as f:
-        f.write(report_md)
+    if output_file.exists() and output_file.samefile(achados_file):
+        print("ERRO: o laudo não pode substituir o arquivo de achados.", file=sys.stderr)
+        return 1
+
+    try:
+        write_atomic(output_file, generate_markdown_report(data))
+    except OSError as exc:
+        print(f"ERRO ao gravar laudo: {exc}", file=sys.stderr)
+        return 1
 
     print(colorize(f"[OK] Relatório gerado com sucesso: {output_file}", Colors.GREEN + Colors.BOLD))
     return 0
@@ -937,12 +971,10 @@ def execute_stats(args: argparse.Namespace) -> int:
     if target.is_dir():
         target = target / "achados.yaml"
 
-    if not target.is_file():
-        print(f"ERRO: arquivo não encontrado: {target}", file=sys.stderr)
+    errors, data = validate_audit_file(target)
+    if any(not error.is_warning for error in errors):
+        print("ERRO: dados inválidos. Execute validate antes de consultar as estatísticas.", file=sys.stderr)
         return 1
-
-    with open(target, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
 
     meta = data.get("meta", {})
     resumo = data.get("resumo", {})
