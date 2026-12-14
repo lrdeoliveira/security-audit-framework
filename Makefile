@@ -4,7 +4,8 @@
 # ==============================================================================
 
 SHELL := /bin/bash
-PYTHON ?= python3
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+FORMAT ?= md
 
 .PHONY: help scan scan-fast scan-auto ingest validate report stats select catalog test clean
 
@@ -17,7 +18,7 @@ help:
 	@echo "  make scan-auto REPO=<dir> PROD=<nome>  Scan paralelo + auto-ingest no achados.yaml"
 	@echo "  make ingest AUDIT=<dir>                Ingere raw-scans/*.json em achados.yaml"
 	@echo "  make validate AUDIT=<dir>              Valida regras e schema do achados.yaml"
-	@echo "  make report AUDIT=<dir>                Compila achados.yaml em relatorio-final.md"
+	@echo "  make report AUDIT=<dir>                Gera laudo com FORMAT=md, html ou pdf"
 	@echo "  make stats AUDIT=<dir>                 Exibe tabela de achados no terminal"
 	@echo "  make select STACK=<lista>              Filtra prompts recomendados por stack"
 	@echo "  make catalog                           Regenera o catálogo de prompts (JSON/YAML)"
@@ -53,7 +54,7 @@ validate: check-audit
 	@$(PYTHON) scripts/audit_tool.py validate "$(AUDIT)"
 
 report: check-audit
-	@$(PYTHON) scripts/audit_tool.py report "$(AUDIT)"
+	@$(PYTHON) scripts/audit_tool.py report "$(AUDIT)" --format "$(FORMAT)"
 
 stats: check-audit
 	@$(PYTHON) scripts/audit_tool.py stats "$(AUDIT)"
@@ -69,7 +70,7 @@ catalog:
 	@$(PYTHON) scripts/build_catalog.py
 
 test:
-	@$(PYTHON) -m unittest scripts/test_audit_tool.py
+	@$(PYTHON) -m unittest discover -s scripts -p "test_*.py"
 
 clean:
 	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true

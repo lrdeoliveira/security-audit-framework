@@ -14,6 +14,13 @@ Comandos:
 
 from __future__ import annotations
 
+if __package__:
+    from .audit_records import compare, evidence, validate_cvss
+    from .audit_exports import render_html, render_pdf
+else:
+    from audit_records import compare, evidence, validate_cvss
+    from audit_exports import render_html, render_pdf
+
 import argparse
 import json
 import os
@@ -219,7 +226,7 @@ def map_semgrep_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
         id=f"AUD-{next_id:03d}",
         titulo=title,
         severidade=sev,
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (5.3)" if sev == "medio" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N (8.7)",
+        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (6.9)" if sev == "medio" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N (9.3)",
         owasp=owasp,
         cwe=cwe,
         pilar="analisar",
@@ -311,7 +318,7 @@ def map_trivy_vuln_to_finding(vuln: Dict[str, Any], target: str, next_id: int) -
     }
     sev = sev_map.get(raw_sev, "medio")
 
-    cvss_str = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N (9.2)" if sev == "critico" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N (8.7)"
+    cvss_str = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N (9.3)" if sev == "critico" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N (8.7)"
 
     return Finding(
         id=f"AUD-{next_id:03d}",
@@ -344,7 +351,7 @@ def map_checkov_to_finding(check: Dict[str, Any], next_id: int) -> Finding:
         id=f"AUD-{next_id:03d}",
         titulo=f"[Checkov/IaC] {cid}: {cname}",
         severidade="medio",
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (5.3)",
+        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (6.9)",
         owasp="A05:2021 - Security Misconfiguration",
         cwe="CWE-16",
         pilar="analisar",
@@ -612,13 +619,13 @@ class ValidationError:
     is_warning: bool = False
 
 
-def write_atomic(path: Path, content: str) -> None:
+def write_atomic(path: Path, content: str | bytes) -> None:
     """Só substitui o arquivo após concluir a escrita no mesmo diretório."""
-    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    tmp = tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False)
     temporary = Path(tmp.name)
     try:
         with tmp:
-            tmp.write(content)
+            tmp.write(content.encode("utf-8") if isinstance(content, str) else content)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -709,10 +716,10 @@ def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple
             if item.get(optional) is not None and not isinstance(item[optional], str):
                 errors.append(ValidationError(str(fid), optional, f"Campo '{optional}' deve ser texto ou null"))
 
-        # CVSS verificação de formato
-        cvss = str(item.get("cvss", ""))
-        if cvss and not re.search(r"CVSS:(?:4\.0|3\.[01])/", cvss):
-            errors.append(ValidationError(str(fid), "cvss", f"Formato CVSS suspeito: '{cvss}'. Esperado CVSS:4.0/... ou CVSS:3.1/...", is_warning=True))
+        try:
+            validate_cvss(item.get("cvss"))
+        except ValueError as exc:
+            errors.append(ValidationError(str(fid), "cvss", str(exc)))
 
     # Validar integridade referencial deriva_de
     for item in achados:
@@ -822,7 +829,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         "",
         "### Matriz de Risco",
         "",
-        "| ↓ Severidade / Status → | Confirmado | Rascunho | Corrigido | Falso Positivo |",
+        "| Severidade / Status | Confirmado | Rascunho | Corrigido | Falso Positivo |",
         "|---|---|---|---|---|",
     ]
 
@@ -937,8 +944,10 @@ def execute_report(args: argparse.Namespace) -> int:
         achados_file = target
         output_file = achados_file.parent / "relatorio-final.md"
 
+    output_file = output_file.with_suffix("." + args.format)
     if args.output:
-        output_file = Path(args.output).resolve()
+        output_file = Path(args.output).absolute()
+
 
     print(colorize(f"==> Compilando laudo a partir de: {achados_file}", Colors.CYAN + Colors.BOLD))
     errors, data = validate_audit_file(achados_file)
@@ -953,7 +962,9 @@ def execute_report(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        write_atomic(output_file, generate_markdown_report(data))
+        markdown = generate_markdown_report(data)
+        render = {"html": render_html, "pdf": render_pdf, "md": str}
+        write_atomic(output_file, render[args.format](markdown))
     except OSError as exc:
         print(f"ERRO ao gravar laudo: {exc}", file=sys.stderr)
         return 1
@@ -1067,7 +1078,15 @@ def main() -> int:
     # Subcomando: report
     p_report = subparsers.add_parser("report", help="Gerar relatorio-final.md a partir de achados.yaml")
     p_report.add_argument("target", help="Caminho do achados.yaml ou da pasta da auditoria")
-    p_report.add_argument("-o", "--output", help="Caminho de saída customizado do arquivo Markdown")
+    p_report.add_argument("-o", "--output", help="Caminho de saída customizado do laudo")
+
+    p_report.add_argument("--format", choices=["md", "html", "pdf"], default="md")
+    comparison = subparsers.add_parser("compare", help="Comparar auditorias do mesmo produto")
+    comparison.add_argument("anterior", type=Path)
+    comparison.add_argument("atual", type=Path)
+    integrity = subparsers.add_parser("evidence", help="Criar ou verificar manifesto SHA-256")
+    integrity.add_argument("action", choices=["create", "verify"])
+    integrity.add_argument("directory", type=Path)
 
     # Subcomando: stats
     p_stats = subparsers.add_parser("stats", help="Exibir resumo tabular dos achados no terminal")
@@ -1079,6 +1098,23 @@ def main() -> int:
     p_select.add_argument("-v", "--verbose", action="store_true", help="Exibir detalhes do prompt")
 
     args = parser.parse_args()
+
+    try:
+        if args.command == "evidence":
+            return evidence(args.directory, args.action)
+        if args.command == "compare":
+            records = []
+            for path in (args.anterior, args.atual):
+                source = path / "achados.yaml" if path.is_dir() else path
+                errors, data = validate_audit_file(source)
+                if any(not e.is_warning for e in errors):
+                    raise ValueError(f"Execute validate em {source} antes de comparar.")
+                records.append(data)
+            print(json.dumps(compare(*records), ensure_ascii=False, indent=2))
+            return 0
+    except (ValueError, OSError) as exc:
+        print(f"ERRO: {exc}", file=sys.stderr)
+        return 1
 
     if args.command == "ingest":
         return execute_ingest(args)

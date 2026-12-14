@@ -34,7 +34,7 @@ achados: []
 #     titulo: "Título descritivo e específico do achado"
 #     severidade: alto  # critico | alto | medio | baixo | info
 #     # Preferir CVSS 4.0 (padrão atual); 3.1 aceito p/ compat com scanners legados.
-#     cvss: "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:L/VA:N/SC:N/SI:N/SA:N (8.3)"
+#     cvss: "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:L/VA:N/SC:N/SI:N/SA:N (7.1)"
 #     owasp: "A01:2021 - Broken Access Control"
 #     cwe: "CWE-639"
 #     pilar: validar  # descobrir | analisar | validar

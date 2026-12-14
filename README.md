@@ -24,6 +24,17 @@ automação de alto rendimento, organizado em 4 pilares mais um orquestrador.
 
 O ponto de entrada completo é [`AUDITORIA.md`](AUDITORIA.md).
 
+## Instalação
+
+Use Python 3.9, 3.12 ou 3.13 e execute na raiz do projeto.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+make test
+```
+
 ## Fluxo Automatizado v1.4
 
 ```
@@ -68,16 +79,47 @@ inclusive as que permanecerem em zero.
   recalcula o resumo. A regravação preserva campos extras, mas remove comentários YAML.
 - `make stats` e `make report` retornam erro se a validação falhar.
   Use `make validate AUDIT=...` para localizar os campos inválidos.
-  Avisos de formato CVSS não impedem a geração.
+  Cada achado exige um vetor CVSS 4.0 ou 3.1 completo. A CLI verifica
+  métricas obrigatórias, valores, repetições e ordem no 4.0. Se houver uma
+  nota entre parênteses, ela precisa coincidir com a calculada (base no 3.1).
+  Exemplo válido: `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H (9.8)`.
+  Em registros antigos, revise os vetores antes de ajustar notas divergentes.
+  A validação matemática não comprova que as métricas representam o caso real.
 - Se houver erro de validação ou gravação, o laudo anterior permanece no disco.
-  Em automações, confira o código de saída antes de distribuir o arquivo.
+  Confira o código de saída antes de distribuir o arquivo.
 - O plano de remediação lista rascunhos e confirmados de severidade baixa a
   crítica. Corrigidos e falsos positivos permanecem no histórico e nas contagens.
 
-Para executar os testes locais, instale PyYAML no ambiente Python e rode `make test`.
-A suíte usa dados fictícios e dispensa scanners externos.
+## Laudos, histórico e evidências
+
+Com o ambiente ativado, use as pastas das duas auditorias do mesmo produto.
+
+```bash
+anterior=auditorias/minha-app-2026-09-01
+atual=auditorias/minha-app-2026-10-01
+make report AUDIT="$atual" FORMAT=html
+make report AUDIT="$atual" FORMAT=pdf
+python scripts/audit_tool.py compare "$anterior" "$atual" > "$atual/comparacao.json"
+python scripts/audit_tool.py evidence create "$atual"
+python scripts/audit_tool.py evidence verify "$atual"
+```
+
+Os laudos são gerados localmente em `relatorio-final.md` (padrão), `.html`
+ou `.pdf`. O comando `compare` gera JSON com itens novos, ausentes, alterados
+e inalterados. A comparação usa título e localização, recusa pares duplicados
+e acompanha status, severidade, reteste e CVSS. Mudanças no título ou local
+aparecem como saída e entrada. Ausência não comprova correção.
+
+Após coletar os arquivos em `evidencias/`, crie o manifesto
+`evidencias.sha256.json` uma única vez. A verificação retorna código 1
+se detectar inclusão, remoção, alteração ou falha de leitura. Links simbólicos
+são recusados. Guarde uma cópia confiável do manifesto em outro local.
+O hash sozinho não autentica o manifesto se alguém puder alterar ambos.
 
 ## CI/CD
+
+[O workflow de testes](.github/workflows/tests.yml) executa a suíte com dados
+fictícios e valida o modelo YAML em cada push e pull request, sem scanners externos.
 
 `ci-cd/security-audit.yml` é um template de GitHub Actions para auditoria
 contínua: roda os scanners com cache de banco de vulnerabilidades (Trivy),
