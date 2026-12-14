@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 audit_tool.py — Ferramenta unificada de automação do Security Audit Framework
-v1.5 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
+v1.5.1 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
 
 Comandos:
   ingest    Ingere saídas brutas de scanners (semgrep, trivy, gitleaks, trufflehog, checkov, osv)
@@ -15,10 +15,12 @@ Comandos:
 from __future__ import annotations
 
 if __package__:
+    from . import audit_history
     from . import audit_integrity as integrity
     from .audit_records import compare, evidence, validate_cvss
     from .audit_exports import render_html, render_pdf
 else:
+    import audit_history
     import audit_integrity as integrity
     from audit_records import compare, evidence, validate_cvss
     from audit_exports import render_html, render_pdf
@@ -42,7 +44,7 @@ except ImportError:
 
 
 # ==============================================================================
-# Constantes e Vocabulário Controlado (AUDITORIA.md v1.5)
+# Constantes e Vocabulário Controlado (AUDITORIA.md v1.5.1)
 # ==============================================================================
 
 VALID_SEVERITIES = {"critico", "alto", "medio", "baixo", "info"}
@@ -59,7 +61,7 @@ SEVERITY_ORDER = {
     "info": 4,
 }
 
-FRAMEWORK_VERSION = "1.5"
+FRAMEWORK_VERSION = "1.5.1"
 
 
 # ==============================================================================
@@ -123,6 +125,8 @@ class Finding:
     reteste: str = "pendente"
     conformidade: Dict[str, Optional[str]] = field(default_factory=dict)
 
+    origem_id: str = ""
+
     def to_dict(self) -> Dict[str, Any]:
         d = {
             "id": self.id,
@@ -157,6 +161,8 @@ class Finding:
             "data_correcao": self.data_correcao,
             "reteste": self.reteste,
         }
+        if self.origem_id:
+            d.update(chave=self.origem_id, origem_id=self.origem_id, severidade_origem=self.severidade)
         return d
 
 
@@ -377,6 +383,8 @@ def ingest_raw_scans(
     skip_vendor: bool = True,
     dry_run: bool = False,
     existing_data: Optional[Dict[str, Any]] = None,
+    sources=None,
+    new_round: bool = False,
 ) -> List[Finding]:
     """Lê todos os JSONs em audit_dir/raw-scans e retorna uma lista de Findings deduplicados."""
     raw_dir = audit_dir / "raw-scans"
@@ -386,8 +394,7 @@ def ingest_raw_scans(
     min_sev_rank = SEVERITY_ORDER.get(min_severity.lower(), 2)
 
     findings: List[Finding] = []
-    seen_keys = set()
-    next_id = 1
+    seen_keys = {}
 
     # Carregar achados já existentes se houver achados.yaml
     achados_file = audit_dir / "achados.yaml"
@@ -395,22 +402,32 @@ def ingest_raw_scans(
         with achados_file.open(encoding="utf-8") as source:
             existing_data = integrity.load_yaml(source)
 
-    for item in (existing_data or {}).get("achados", []):
-        seen_keys.add((item.get("titulo"), item.get("localizacao")))
-        match = re.fullmatch(r"AUD-(\d+)", str(item.get("id", "")))
-        if match:
-            next_id = max(next_id, int(match.group(1)) + 1)
+    items = (existing_data or {}).get("achados", [])
+    previous = audit_history.prior_index(items)
+    next_id = len(items) + 1
+    hashes = sources or integrity.snapshot(audit_dir)
+    old_hashes = (existing_data or {}).get("ingestao", {}).get("fontes", {})
+    if not isinstance(old_hashes, dict):
+        raise ValueError("Histórico de fontes inválido.")
 
     for path in sorted(raw_dir.glob("*.json")):
         try:
             for finding in read_records(path):
                 if skip_vendor and any(part in finding.localizacao for part in ("vendor/", "node_modules/", ".git/")):
                     continue
-                key = (finding.titulo, finding.localizacao)
-                if key not in seen_keys and SEVERITY_ORDER[finding.severidade] <= min_sev_rank:
+                key = audit_history.identity(path.stem, finding.to_dict())
+                finding.origem_id = key
+                if key in seen_keys:
+                    if seen_keys[key] != finding.severidade:
+                        raise ValueError("Severidades conflitantes para a mesma ocorrência.")
+                    continue
+                seen_keys[key] = finding.severidade
+                if key in previous:
+                    changed = new_round or hashes[path.stem] != old_hashes.get(path.stem)
+                    audit_history.reconcile(previous[key], finding, changed)
+                elif SEVERITY_ORDER[finding.severidade] <= min_sev_rank:
                     finding.id = f"AUD-{next_id:03d}"
                     findings.append(finding)
-                    seen_keys.add(key)
                     next_id += 1
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
             raise ValueError(f"Ingestão inconclusiva. Revise {path.name} ({type(exc).__name__}).") from exc
@@ -522,6 +539,8 @@ def execute_ingest(args: argparse.Namespace) -> int:
         skip_vendor=not args.include_vendor,
         dry_run=args.dry_run,
         existing_data=existing_data,
+        sources=sources,
+        new_round=args.nova_rodada,
     )
 
     print(f"Total de novos achados pré-processados: {len(new_findings)}")
@@ -540,6 +559,7 @@ def execute_ingest(args: argparse.Namespace) -> int:
         "versao_framework": FRAMEWORK_VERSION,
     }
 
+    meta["versao_framework"] = FRAMEWORK_VERSION
     current_findings_dict = existing_data.get("achados") or []
     all_findings = current_findings_dict + [f.to_dict() for f in new_findings]
 
@@ -628,12 +648,29 @@ def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple
         return errors, {}
 
     errors, data = validate_data(data, check_summary=check_summary)
-    if check_summary and not errors and file_path.name == "achados.yaml":
+    if check_summary and not errors:
         try:
             integrity.check_sources(file_path.parent, data)
         except (OSError, ValueError) as exc:
             errors.append(ValidationError("Geral", "ingestao", str(exc)))
     return errors, data
+
+
+def validate_dates(record, label, start, end):
+    parsed = {}
+    for field in (start, end):
+        value = record.get(field)
+        if value is None:
+            continue
+        try:
+            day = date.fromisoformat(str(value))
+            if day.isoformat() != str(value):
+                raise ValueError
+            parsed[field] = day
+        except ValueError:
+            yield ValidationError(label, field, "Use uma data válida no formato AAAA-MM-DD")
+    if start in parsed and end in parsed and parsed[end] < parsed[start]:
+        yield ValidationError(label, end, f"Data anterior a {start}")
 
 
 def validate_data(data, *, check_summary=True):
@@ -653,6 +690,8 @@ def validate_data(data, *, check_summary=True):
         for req in ["produto", "data_inicio"]:
             if not meta.get(req):
                 errors.append(ValidationError("meta", req, f"Campo obrigatório '{req}' ausente"))
+
+        errors.extend(validate_dates(meta, "meta", "data_inicio", "data_fim"))
 
     # Validar achados
     achados = data.get("achados")
@@ -674,6 +713,10 @@ def validate_data(data, *, check_summary=True):
         if str(fid) in known_ids:
             errors.append(ValidationError(str(fid), "id", f"ID duplicado: '{fid}'"))
         known_ids.add(str(fid))
+
+        errors.extend(validate_dates(item, str(fid), "data_descoberta", "data_correcao"))
+        if "historico" in item and not isinstance(item["historico"], list):
+            errors.append(ValidationError(str(fid), "historico", "Histórico deve ser uma lista"))
 
         # Severidade
         sev = str(item.get("severidade", "")).lower()
@@ -718,6 +761,18 @@ def validate_data(data, *, check_summary=True):
             validate_cvss(item.get("cvss"))
         except ValueError as exc:
             errors.append(ValidationError(str(fid), "cvss", str(exc)))
+
+    expected = {f"AUD-{i:03d}" for i in range(1, len(achados) + 1)}
+    if known_ids != expected:
+        errors.append(ValidationError("achados", "id", "IDs devem ser consecutivos a partir de AUD-001"))
+    origins = set()
+    for item in achados:
+        if isinstance(item, dict) and "origem_id" in item:
+            origin = item["origem_id"]
+            if not isinstance(origin, str) or not origin.strip() or origin in origins:
+                errors.append(ValidationError(str(item.get("id")), "origem_id", "Origem inválida ou duplicada"))
+            else:
+                origins.add(origin)
 
     # Validar integridade referencial deriva_de
     for item in achados:
@@ -787,16 +842,23 @@ def execute_validate(args: argparse.Namespace) -> int:
 # Geração de Relatório (Report Compiler)
 # ==============================================================================
 
+def literal(value):
+    """Protege texto de campos YAML contra interpretação como sintaxe Markdown."""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    pattern = r"[&<>|\\`*#~\[\]\n]|(?<!\w)_|_(?!\w)|^[-+]|(?<=^\d)\.(?= )"
+    return re.sub(pattern, lambda m: f"&#{ord(m[0])};", text)
+
+
 def generate_markdown_report(data: Dict[str, Any]) -> str:
     meta = data.get("meta", {})
     resumo = data.get("resumo", {})
     achados = data.get("achados", [])
 
-    produto = meta.get("produto", "Produto")
+    produto = literal(meta.get("produto", "Produto"))
     dt_inicio = meta.get("data_inicio", date.today().isoformat())
     dt_fim = meta.get("data_fim") or date.today().isoformat()
-    auditor = meta.get("auditor", "Security Audit Framework")
-    escopo = meta.get("escopo", "Escopo da auditoria")
+    auditor = literal(meta.get("auditor", "Security Audit Framework"))
+    escopo = literal(meta.get("escopo", "Escopo da auditoria"))
 
     # Ordenar achados por severidade
     sorted_achados = sorted(
@@ -861,17 +923,18 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
 
     for a in sorted_achados:
         aid = a.get("id", "AUD-XXX")
-        title = a.get("titulo", "Achado")
+        title = literal(a.get("titulo", "Achado"))
         sev = str(a.get("severidade", "info")).upper()
         status = str(a.get("status", "rascunho")).upper()
         cvss = a.get("cvss") or "Sem avaliação"
-        owasp = a.get("owasp", "N/A")
-        cwe = a.get("cwe", "N/A")
-        loc = a.get("localizacao", "N/A")
-        desc = a.get("descricao", "").strip()
+        owasp = literal(a.get("owasp", "N/A"))
+        cwe = literal(a.get("cwe", "N/A"))
+        loc = literal(a.get("localizacao", "N/A"))
+        desc = literal(a.get("descricao", "").strip())
         poc = (a.get("poc") or "").strip()
-        impact = (a.get("impacto") or "").strip()
-        remed = a.get("remediacao", "").strip()
+        impact = literal((a.get("impacto") or "").strip())
+        remed = literal(a.get("remediacao", "").strip())
+        fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", poc)), default=0))
         reteste = str(a.get("reteste", "pendente")).upper()
 
         lines.extend([
@@ -879,16 +942,16 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
             "",
             f"- **Severidade:** `{sev}` | **Status:** `{status}` | **Reteste:** `{reteste}`",
             f"- **CVSS:** `{cvss}`",
-            f"- **OWASP:** {owasp} | **CWE:** `{cwe}`",
-            f"- **Localização:** `{loc}`",
+            f"- **OWASP:** {owasp} | **CWE:** {cwe}",
+            f"- **Localização:** {loc}",
             "",
             "#### Descrição e Causa Raiz",
             desc or "_Sem descrição detalhada._",
             "",
             "#### Prova de Conceito (PoC)",
-            "```bash",
+            fence + "bash",
             poc or "# Sem PoC cadastrada",
-            "```",
+            fence,
             "",
             "#### Impacto",
             impact or "_Impacto não especificado._",
@@ -909,7 +972,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
     criticos = [a for a in pendentes if str(a.get("severidade", "")).lower() == "critico"]
     if criticos:
         for a in criticos:
-            lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
+            lines.append(f"- [ ] **{a.get('id')}**: {literal(a.get('titulo'))} ({literal(a.get('localizacao'))})")
     else:
         lines.append("_Nenhum achado crítico pendente._")
 
@@ -920,7 +983,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
     altos = [a for a in pendentes if str(a.get("severidade", "")).lower() == "alto"]
     if altos:
         for a in altos:
-            lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
+            lines.append(f"- [ ] **{a.get('id')}**: {literal(a.get('titulo'))} ({literal(a.get('localizacao'))})")
     else:
         lines.append("_Nenhum achado de alta severidade pendente._")
 
@@ -931,7 +994,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
     medios = [a for a in pendentes if str(a.get("severidade", "")).lower() in ["medio", "baixo"]]
     if medios:
         for a in medios:
-            lines.append(f"- [ ] **{a.get('id')}**: {a.get('titulo')} (`{a.get('localizacao')}`)")
+            lines.append(f"- [ ] **{a.get('id')}**: {literal(a.get('titulo'))} ({literal(a.get('localizacao'))})")
     else:
         lines.append("_Nenhum achado médio/baixo pendente._")
 
@@ -968,8 +1031,6 @@ def execute_report(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        if achados_file.name != "achados.yaml":
-            integrity.check_sources(achados_file.parent, data)
         integrity.report_guard(achados_file, output_file, args.format, data, args.public_key, evidence)
     except (OSError, ValueError) as exc:
         print(f"ERRO: {exc}", file=sys.stderr)
@@ -1073,7 +1134,7 @@ def execute_select(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="audit_tool.py — Automação do Security Audit Framework v1.5",
+        description="audit_tool.py — Automação do Security Audit Framework v1.5.1",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1083,6 +1144,8 @@ def main() -> int:
     p_ingest.add_argument("audit_dir", help="Caminho da pasta da auditoria (ex: auditorias/produto-data)")
     p_ingest.add_argument("--min-severity", default="medio", choices=["critico", "alto", "medio", "baixo", "info"], help="Severidade mínima para criar rascunho (default: medio)")
     p_ingest.add_argument("--include-vendor", action="store_true", help="Incluir diretórios vendor e node_modules (default: false)")
+    p_ingest.add_argument("--nova-rodada", action="store_true",
+                          help="Reavaliar corrigidos presentes mesmo em fontes idênticas")
     p_ingest.add_argument("--dry-run", action="store_true", help="Simular sem alterar achados.yaml")
 
     # Subcomando: validate

@@ -2,7 +2,7 @@
 
 Framework proprietário para auditorias web, infraestrutura e sistemas com IA/LLM/MCP.
 
-> Versão **1.5** — automação CLI (`scripts/audit_tool.py`), bootstrap-scan concorrente/paralelo,
+> Versão **1.5.1** — automação CLI (`scripts/audit_tool.py`), bootstrap-scan concorrente/paralelo,
 > validação estrita de schema, seleção de prompts e compilação de laudos;
 > currency OWASP LLM Top 10 **2025**, OWASP ASVS **5.0**, CVSS **4.0**;
 > ver o histórico em [`CHANGELOG.md`](CHANGELOG.md).

@@ -4,11 +4,11 @@
 
 meta:
   produto: "Nome do produto ou sistema"
-  data_inicio: "YYYY-MM-DD"
+  data_inicio: "2026-01-01"  # Substitua pela data real da auditoria
   data_fim: null
   auditor: "Nome do auditor"
   escopo: "URLs, repos e ambientes cobertos"
-  versao_framework: "1.5"
+  versao_framework: "1.5.1"
 
 resumo:
   total: 0
@@ -68,6 +68,6 @@ achados: []
 #       - "https://cwe.mitre.org/data/definitions/639.html"
 #       - "https://owasp.org/Top10/A01_2021-Broken_Access_Control/"
 #     evidencias: "evidencias/AUD-001/"
-#     data_descoberta: "YYYY-MM-DD"
+#     data_descoberta: "2026-01-01"
 #     data_correcao: null
 #     reteste: pendente  # pendente | aprovado | reprovado

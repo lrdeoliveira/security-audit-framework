@@ -1,6 +1,6 @@
 # AGENTS.md — Instruções para Agentes Autônomos (Antigravity / Claude Code / Cursor / Codex)
 
-Este repositório é o **Security Audit Framework v1.5**, uma metodologia assistida por automação e orientada a prompts para auditorias de segurança web, cloud, infra e sistemas de IA/LLM/MCP.
+Este repositório é o **Security Audit Framework v1.5.1**, uma metodologia assistida por automação e orientada a prompts para auditorias de segurança web, cloud, infra e sistemas de IA/LLM/MCP.
 
 Ao atuar como agente neste repositório ou utilizando este framework para auditar um alvo, siga estritamente estas diretrizes.
 

@@ -1,7 +1,9 @@
 """Validação de vetores, comparação de registros e inventário de evidências."""
 if __package__:
+    from .audit_history import origin_key
     from .audit_integrity import sign, authenticate, parse_json
 else:
+    from audit_history import origin_key
     from audit_integrity import sign, authenticate, parse_json
 
 import hashlib
@@ -39,7 +41,8 @@ def validate_cvss(value):
 def index_findings(data):
     index = {}
     for item in data["achados"]:
-        key = ("id", item["chave"]) if item.get("chave") else (
+        stable = item.get("chave") or origin_key(item)
+        key = ("id", stable) if stable else (
             "texto", item["titulo"].strip(), item["localizacao"].strip())
         if key in index:
             raise ValueError(f"Comparação ambígua entre {index[key]['id']} e {item['id']}.")
@@ -63,7 +66,8 @@ def compare(before, after):
         if not a or not b:
             group = "novos" if b else "ausentes"
         else:
-            changes = {k: [a.get(k), b.get(k)] for k in ("status", "severidade", "reteste", "cvss", "titulo", "localizacao")
+            changes = {k: [a.get(k), b.get(k)] for k in ("status", "severidade", "reteste", "cvss", "titulo", "localizacao",
+                                                         "impacto", "descricao", "remediacao")
                        if a.get(k) != b.get(k)}
             group = "alterados" if changes else "inalterados"
             entry["mudancas"] = changes

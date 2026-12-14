@@ -1,5 +1,5 @@
 # ==============================================================================
-# Security Audit Framework v1.5 — Makefile
+# Security Audit Framework v1.5.1 — Makefile
 # Automação de varreduras, ingestão, validação e compilação de laudos
 # ==============================================================================
 
@@ -11,7 +11,7 @@ FORMAT ?= md
 
 help:
 	@echo "======================================================================"
-	@echo "  Security Audit Framework v1.5 — Comandos Rápidos"
+	@echo "  Security Audit Framework v1.5.1 — Comandos Rápidos"
 	@echo "======================================================================"
 	@echo "  make scan REPO=<dir> PROD=<nome>       Executa bootstrap-scan paralelo"
 	@echo "  make scan-fast REPO=<dir> PROD=<nome>  Executa scan rápido (SAST + segredos)"

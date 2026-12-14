@@ -4,7 +4,7 @@ Framework de auditoria de segurança (pentest assistido) para aplicações web,
 infraestrutura e sistemas com **IA / LLM / MCP**. Orientado a prompts +
 automação de alto rendimento, organizado em 4 pilares mais um orquestrador.
 
-> Versão **1.5** — metodologia prompt-driven com automação CLI, ingestão concorrente,
+> Versão **1.5.1** — metodologia prompt-driven com automação CLI, ingestão concorrente,
 > validação de schema e geração de laudos. Alinhada ao OWASP LLM Top 10 **2025**,
 > OWASP ASVS **5.0** e CVSS **4.0** (ver [`CHANGELOG.md`](CHANGELOG.md)).
 
@@ -35,7 +35,7 @@ python -m pip install -r requirements.txt
 make test
 ```
 
-## Fluxo Automatizado v1.5
+## Fluxo Automatizado v1.5.1
 
 ```
 make scan (paralelo) ──> make ingest (achados.yaml) ──> DAST/IA ──> make validate ──> make report
@@ -89,6 +89,43 @@ inclusive as que permanecerem em zero.
   Confira o código de saída antes de distribuir o arquivo.
 - O plano de remediação lista rascunhos e confirmados de severidade baixa a
   crítica. Corrigidos e falsos positivos permanecem no histórico e nas contagens.
+
+### Atualização para a versão 1.5.1
+
+Atualize as dependências com `python -m pip install -r requirements.txt`.
+Use datas reais no formato `AAAA-MM-DD`, inclusive ao copiar o modelo.
+O fim da auditoria deve ser igual ou posterior ao início. A mesma regra
+vale para correção e descoberta. Os IDs devem formar uma sequência de
+`AUD-001` até o total de registros. A ordem das linhas é livre. Ao corrigir
+lacunas antigas, mantenha as referências `deriva_de` e os vínculos das evidências.
+
+A importação grava `origem_id` e `chave` com base na fonte, na identidade da
+regra e na localização. O Semgrep usa a regra completa, mesmo quando dois
+títulos abreviados coincidem. O importador tenta reconhecer registros antigos
+pelos metadados originais. Revise registros antigos com títulos, descrições
+ou locais editados. Uma mudança de localização pode gerar outra identidade.
+Para correlacionar esses casos entre auditorias, mantenha a mesma `chave`
+manual em ambas. Preserve o campo `origem_id` usado pela reingestão.
+
+Uma mudança de severidade na fonte ou a presença de um corrigido em arquivo
+atualizado exige nova triagem. A CLI salva o estado anterior em `historico`,
+mantém o ID, volta para `rascunho`, deixa o reteste pendente e limpa a data
+de correção e o CVSS para reavaliação. O hash é do arquivo inteiro, então
+alterações em outros itens da mesma fonte também podem reabrir corrigidos
+ainda listados. Ausência não marca um registro como corrigido.
+
+Repetir a importação dos mesmos bytes mantém a triagem. Para registrar
+uma nova rodada com resultados idênticos, use o comando abaixo.
+
+```bash
+python scripts/audit_tool.py ingest auditorias/minha-app-2026-10-01 --nova-rodada
+```
+
+A validação das fontes considera a pasta do YAML independentemente do nome
+do arquivo. O comparativo registra mudanças de descrição, impacto e remediação,
+além dos campos de classificação. Os campos de texto são tratados como texto
+literal nos laudos. A suíte lê o Markdown renderizado, o HTML e o texto do PDF
+para verificar a preservação dos campos de exemplo.
 
 ### Migração para a versão 1.5
 

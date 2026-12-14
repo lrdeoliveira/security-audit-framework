@@ -213,3 +213,147 @@ class TestRecords(unittest.TestCase):
         manifest.write_bytes(manifest.read_bytes() + b" ")
         self.cli("evidence", "verify", "audit", "--public-key", "pub.pem", code=1)
         self.cli("report", "audit", "--public-key", "pub.pem", code=1)
+
+    def test_distinct_rules_same_display_name_and_stable_keys(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        records = [dict(check_id=rule, path="demo.py", start={"line": 1}, extra=dict(severity="WARNING"))
+                   for rule in ("alpha.test", "beta.test")]
+        for batch in (records, records[::-1]):
+            (raw / "semgrep.json").write_text(json.dumps({"results": batch}))
+            self.cli("ingest", ".")
+            items = yaml.safe_load(self.source.read_text())["achados"]
+            self.assertEqual(len(items), 2)
+            self.assertEqual(len({i["chave"] for i in items}), 2)
+            self.assertIn("alpha.test", items[0]["descricao"])
+            self.assertEqual(items[0]["id"], "AUD-001")
+
+    def test_recurrence_and_severity_history(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        path = raw / "semgrep.json"
+        entry = dict(check_id="demo", path="app", extra=dict(severity="WARNING"))
+        path.write_text(json.dumps(dict(results=[entry])))
+        self.cli("ingest", ".")
+        data = yaml.safe_load(self.source.read_text())
+        item = data["achados"][0]
+        key = item["chave"]
+        item.update(status="corrigido", reteste="aprovado", cvss=V4, remediacao="Plano revisado")
+        self.source.write_text(yaml.safe_dump(data))
+        self.cli("ingest", ".")
+        self.assertEqual(yaml.safe_load(self.source.read_text())["achados"][0]["status"], "corrigido")
+        entry["extra"]["severity"] = "ERROR"
+        path.write_text(json.dumps(dict(results=[entry])))
+        self.cli("ingest", ".")
+        self.cli("ingest", ".")
+        data = yaml.safe_load(self.source.read_text())
+        self.assertEqual(data["resumo"]["alto"], 1)
+        item = data["achados"][0]
+        self.assertEqual(item["chave"], key)
+        self.assertEqual(item["remediacao"], "Plano revisado")
+        self.assertEqual(item["reteste"], "pendente")
+        self.assertEqual(item["status"], "rascunho")
+        self.assertIsNone(item["cvss"])
+        self.assertEqual(len(item["historico"]), 1)
+        self.assertEqual(item["historico"][0]["cvss"], V4)
+        self.assertEqual(item["historico"][0]["severidade"], "medio")
+        entry["extra"]["severity"] = "WARNING"
+        path.write_text(json.dumps(dict(results=[entry])))
+        self.cli("ingest", ".")
+        item = yaml.safe_load(self.source.read_text())["achados"][0]
+        self.assertEqual(item["historico"][-1]["motivo"], "mudanca_de_severidade")
+
+    def test_renamed_file_checks_sources_everywhere(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        path = raw / "gitleaks.json"
+        path.write_text("[]")
+        self.cli("ingest", ".")
+        self.source.rename(self.folder / "outro.yaml")
+        self.cli("validate", "outro.yaml")
+        path.write_text("{")
+        for command in ("validate", "stats", "report"):
+            self.cli(command, "outro.yaml", code=1)
+        self.cli("compare", "outro.yaml", "outro.yaml", code=1)
+
+    def test_comparison_preserves_changed_text(self):
+        new = finding(descricao="Nova descrição", impacto="Novo impacto", remediacao="Novo plano")
+        result = compare(audit(finding()), audit(new))
+        self.assertEqual(set(result["alterados"][0]["mudancas"]), {"descricao", "impacto", "remediacao"})
+        self.assertFalse(result["inalterados"])
+
+    def test_dates_are_iso_calendar_dates_in_order(self):
+        for fields in ({"data_inicio": "2026-02-29"}, {"data_fim": "2025-12-31"},
+                       {"data_inicio": "20260101"}, {"data_inicio": "31/02/2026"}):
+            data = audit()
+            data["meta"].update(fields)
+            self.source.write_text(yaml.safe_dump(data))
+            self.cli("validate", ".", code=1)
+        self.source.write_text(yaml.safe_dump(audit(finding(data_descoberta="2024-02-29",
+                                                           data_correcao="2024-02-28"))))
+        self.cli("validate", ".", code=1)
+        data = audit()
+        data["meta"]["data_inicio"] = "2024-02-29"
+        self.source.write_text(yaml.safe_dump(data))
+        self.cli("validate", ".")
+
+    def test_contiguous_ids_independent_of_sort_order(self):
+        for numbers in ((0,), (7,), (1, 3), (1, 1), (2, 1)):
+            self.source.write_text(yaml.safe_dump(audit(*(finding(n) for n in numbers))))
+            self.cli("validate", ".", code=0 if numbers == (2, 1) else 1)
+
+    def test_rendered_content_equivalence(self):
+        from html.parser import HTMLParser
+        from markdown_it import MarkdownIt
+        from pypdf import PdfReader
+
+        class Text(HTMLParser):
+            def __init__(self, markup):
+                super().__init__()
+                self.parts = []
+                self.feed(markup)
+
+            def handle_data(self, value):
+                self.parts.append(value)
+
+            def content(self):
+                return " ".join(" ".join(self.parts).split())
+
+        fields = dict(titulo="Exemplo | relatório", localizacao="a_b.py:12", impacto="Risco & custo",
+                      descricao="Ação *literal* e <valor>", remediacao="A | B", poc="um\n```\nfim")
+        data = audit(finding(**fields))
+        meta = dict(escopo="Portal | Aplicativo\nServiço", produto="A | B", auditor="João | Luís")
+        data["meta"].update(meta)
+        self.source.write_text(yaml.safe_dump(data))
+        for fmt in ("md", "html", "pdf"):
+            self.cli("report", ".", "--format", fmt)
+        md = (self.folder / "relatorio-final.md").read_text()
+        html = (self.folder / "relatorio-final.html").read_text().split("<main>")[1]
+        pdf = PdfReader(self.folder / "relatorio-final.pdf")
+        contents = {
+            "md": Text(MarkdownIt().enable("table").render(md)).content(),
+            "html": Text(html).content(),
+            "pdf": " ".join(" ".join(page.extract_text() for page in pdf.pages).split()),
+        }
+        for fmt, text in contents.items():
+            for value in [*meta.values(), *fields.values()]:
+                with self.subTest(fmt=fmt, value=value):
+                    self.assertIn(" ".join(value.split()), text)
+
+    def test_legacy_import_and_explicit_new_round(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        (raw / "gitleaks.json").write_text('[{"File":"demo","RuleID":"test"}]')
+        self.cli("ingest", ".")
+        old = yaml.safe_load(self.source.read_text())
+        for field in ("chave", "origem_id", "severidade_origem"):
+            old["achados"][0].pop(field)
+        old["achados"][0].update(status="corrigido", cvss=V4, reteste="aprovado")
+        self.source.write_text(yaml.safe_dump(old))
+        self.cli("ingest", ".", "--nova-rodada", "--dry-run")
+        self.assertEqual(yaml.safe_load(self.source.read_text()), old)
+        self.cli("ingest", ".", "--nova-rodada")
+        new = yaml.safe_load(self.source.read_text())
+        self.assertEqual(len(new["achados"]), 1)
+        self.assertEqual(new["achados"][0]["status"], "rascunho")
+        self.assertEqual(len(compare(old, new)["alterados"]), 1)

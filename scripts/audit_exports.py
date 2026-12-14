@@ -19,6 +19,7 @@ h2{border-top:3px solid #098276;padding-top:1em}
 h3,blockquote{color:#08665e}blockquote{margin:0}
 pre,code,blockquote{background:#edf5f6;padding:.25em}pre,blockquote{padding:1em;white-space:pre-wrap;word-break:break-word}
 hr{display:none}table{border-collapse:collapse;width:100%;font-size:90%}
+td,th,p,li{white-space:pre-wrap}
 td,th{padding:.45em;text-align:left;border-bottom:1px solid #cbd9df}
 th{background:#16364c;color:white}tr:nth-child(even){background:#f4f8fa}
 @media print{body{padding:0;font-size:10pt}th{color:black}}
