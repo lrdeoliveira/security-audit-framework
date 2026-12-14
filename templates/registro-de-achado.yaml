@@ -8,7 +8,7 @@ meta:
   data_fim: null
   auditor: "Nome do auditor"
   escopo: "URLs, repos e ambientes cobertos"
-  versao_framework: "1.4"
+  versao_framework: "1.5"
 
 resumo:
   total: 0
@@ -31,6 +31,7 @@ achados: []
 # Para inserir o primeiro achado, remova [] acima, descomente o exemplo
 # abaixo, substitua os valores e atualize o resumo.
 #   - id: AUD-001
+#     chave: "exemplo-001"  # opcional, manter entre auditorias
 #     titulo: "Título descritivo e específico do achado"
 #     severidade: alto  # critico | alto | medio | baixo | info
 #     # Preferir CVSS 4.0 (padrão atual); 3.1 aceito p/ compat com scanners legados.

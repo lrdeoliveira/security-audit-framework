@@ -3,6 +3,15 @@
 Todas as mudanças relevantes do Security Audit Framework. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [1.5] — 2026-12-14
+
+- Ingestão com validação das entradas, cobertura por fonte e controle de alterações.
+- Importação de metadados do OSV e das categorias adicionais do Trivy.
+- Rejeição de chaves duplicadas, referências circulares e notas CVSS inconsistentes.
+- Comparação por chave estável, laudos HTML e PDF e testes no GitHub Actions.
+- Verificação de evidências antes da emissão e assinatura Ed25519 opcional.
+- Consulte a [migração](README.md#migração-para-a-versão-15) antes de processar auditorias anteriores.
+
 ## [1.4] — 2026-10-02
 
 ### Adicionado (automação e performance)

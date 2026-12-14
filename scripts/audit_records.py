@@ -1,4 +1,9 @@
 """Validação de vetores, comparação de registros e inventário de evidências."""
+if __package__:
+    from .audit_integrity import sign, authenticate, parse_json
+else:
+    from audit_integrity import sign, authenticate, parse_json
+
 import hashlib
 import json
 import os
@@ -34,7 +39,8 @@ def validate_cvss(value):
 def index_findings(data):
     index = {}
     for item in data["achados"]:
-        key = (item["titulo"].strip(), item["localizacao"].strip())
+        key = ("id", item["chave"]) if item.get("chave") else (
+            "texto", item["titulo"].strip(), item["localizacao"].strip())
         if key in index:
             raise ValueError(f"Comparação ambígua entre {index[key]['id']} e {item['id']}.")
         index[key] = item
@@ -51,12 +57,13 @@ def compare(before, after):
               "novos": [], "ausentes": [], "alterados": [], "inalterados": []}
     for key in sorted(old.keys() | new.keys()):
         a, b = old.get(key), new.get(key)
-        entry = dict(titulo=key[0], localizacao=key[1],
+        item = b or a
+        entry = dict(titulo=item["titulo"], localizacao=item["localizacao"], chave=item.get("chave"),
                      id_anterior=a and a["id"], id_atual=b and b["id"])
         if not a or not b:
             group = "novos" if b else "ausentes"
         else:
-            changes = {k: [a.get(k), b.get(k)] for k in ("status", "severidade", "reteste", "cvss")
+            changes = {k: [a.get(k), b.get(k)] for k in ("status", "severidade", "reteste", "cvss", "titulo", "localizacao")
                        if a.get(k) != b.get(k)}
             group = "alterados" if changes else "inalterados"
             entry["mudancas"] = changes
@@ -88,21 +95,40 @@ def inventory(folder):
     return hashes
 
 
-def evidence(directory, action):
+def evidence(directory, action, *, private_key=None, public_key=None):
     manifest = directory / "evidencias.sha256.json"
+    signature = directory / "evidencias.sha256.json.sig"
+    if (action == "create" and public_key) or (action == "verify" and private_key):
+        raise ValueError("Use --private-key em create e --public-key em verify.")
     current = inventory(directory / "evidencias")
     if action == "create":
         if not current:
             raise ValueError("Nenhuma evidência encontrada.")
         payload = json.dumps(current, sort_keys=True, indent=2) + "\n"
-        with manifest.open("x", encoding="utf-8") as stream:
-            stream.write(payload)
+        if signature.exists() or signature.is_symlink():
+            raise ValueError("Assinatura já existente.")
+        if private_key and directory.resolve() in private_key.resolve().parents:
+            raise ValueError("Mantenha a chave privada fora da auditoria.")
+        signed = sign(payload.encode(), private_key) if private_key else None
+        with manifest.open("xb") as stream:
+            try:
+                stream.write(payload.encode())
+                stream.flush()
+                if signed:
+                    with signature.open("xb") as out:
+                        out.write(signed)
+            except OSError:
+                manifest.unlink()
+                raise
         print(f"Manifesto criado com {len(current)} arquivo(s): {manifest}")
         return 0
 
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError("Manifesto ausente ou simbólico.")
-    saved = json.loads(manifest.read_text(encoding="utf-8"))
+    payload = manifest.read_bytes()
+    if public_key or signature.exists() or signature.is_symlink():
+        authenticate(payload, signature, public_key)
+    saved = parse_json(payload)
     if not isinstance(saved, dict) or not saved or not all(
         isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v) for v in saved.values()
     ):

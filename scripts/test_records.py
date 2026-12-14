@@ -105,3 +105,111 @@ class TestRecords(unittest.TestCase):
         (folder / "x").symlink_to(CLI)
         self.cli("evidence", "create", ".", code=1)
         self.assertFalse((self.folder / "evidencias.sha256.json").exists())
+
+    def test_corrupt_sources_never_replace_previous_audit(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        original = yaml.safe_dump(audit(finding()))
+        self.source.write_text(original)
+        self.cli("ingest", ".", code=1)
+        for name, text in (("semgrep", "{"), ("gitleaks", "{}"), ("checkov", "null"),
+                           ("trufflehog", '{"DetectorName":"X"}\nbad'),
+                           ("trivy", '{"Results":{}}'), ("osv", '{"results":[], "results":[]}')):
+            with self.subTest(name=name):
+                report = raw / (name + ".json")
+                report.write_text(text)
+                self.cli("ingest", ".", code=1)
+                self.assertEqual(self.source.read_text(), original)
+                report.unlink()
+
+    def test_source_changes_require_reingest(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        (self.folder / "evidencias").mkdir()
+        source = raw / "gitleaks.json"
+        source.write_text("[]")
+        self.cli("ingest", ".")
+        self.cli("report", ".")
+        self.assertIn("parcial", (self.folder / "relatorio-final.md").read_text())
+        source.write_text("[")
+        self.cli("ingest", ".", code=1)
+        self.cli("validate", ".", code=1)
+        self.cli("report", ".", code=1)
+
+    def test_metadata_only_import(self):
+        raw = self.folder / "raw-scans"
+        raw.mkdir()
+        marker = "SENSITIVE_FIXTURE"
+        package = dict(package=dict(name="exemplo", version="1"), vulnerabilities=[dict(id="OSV-1")])
+        sources = {
+            "osv": dict(results=[dict(source=dict(path="lock"), packages=[package])]),
+            "gitleaks": [dict(RuleID="test", File="demo", Secret=marker)],
+            "checkov": dict(results=dict(failed_checks=[])),
+            "semgrep": dict(results=[]),
+            "trivy": dict(Results=[dict(Target="demo", Secrets=[dict(RuleID="test", Match=marker)],
+                                        Misconfigurations=[dict(ID="demo")])]),
+        }
+        for name, data in sources.items():
+            (raw / (name + ".json")).write_text(json.dumps(data))
+        (raw / "trufflehog.json").touch()
+        self.cli("ingest", ".", "--min-severity", "info", "--include-vendor")
+        self.cli("report", ".")
+        data = yaml.safe_load(self.source.read_text())
+        self.assertEqual(data["ingestao"]["estado"], "completa")
+        self.assertEqual(data["resumo"]["total"], 4)
+        self.assertTrue(all(item["cvss"] is None for item in data["achados"]))
+        self.assertNotIn(marker, self.source.read_text())
+        self.assertNotIn(marker, (self.folder / "relatorio-final.md").read_text())
+
+    def test_duplicate_yaml_and_circular_links(self):
+        for content in (yaml.safe_dump(audit()) + "achados: []\n",
+                        "meta: {produto: A, produto: B}\n",
+                        yaml.safe_dump(audit(finding(deriva_de="AUD-001"))),
+                        yaml.safe_dump(audit(finding(deriva_de="AUD-002"), finding(2, deriva_de="AUD-001"))),
+                        yaml.safe_dump(audit(finding(cvss=None)))):
+            self.source.write_text(content)
+            self.cli("validate", ".", code=1)
+
+    def test_compare_by_stable_key(self):
+        old = audit(finding(chave="estavel"))
+        new = audit(finding(2, chave="estavel", titulo="Novo", localizacao="novo.py"))
+        delta = compare(old, new)
+        self.assertEqual(len(delta["alterados"]), 1)
+        self.assertEqual(delta["novos"], [])
+        self.assertIn("localizacao", delta["alterados"][0]["mudancas"])
+
+    def test_protected_output_and_tampering(self):
+        folder = self.folder / "evidencias"
+        folder.mkdir()
+        file = folder / "original.md"
+        file.write_text("original")
+        self.source.write_text(yaml.safe_dump(audit(finding(evidencias="evidencias/original.md"))))
+        self.cli("report", ".", code=1)
+        self.cli("evidence", "create", ".")
+        self.cli("report", ".")
+        for dest in ("evidencias.sha256.json", "evidencias/relatorio-final.md", "evidencias/original.md"):
+            self.cli("report", ".", "-o", dest, code=1)
+        self.cli("evidence", "verify", ".")
+        file.write_text("alterado")
+        for fmt in ("md", "html", "pdf"):
+            self.cli("report", ".", "--format", fmt, code=1)
+
+    def test_signed_manifest(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+        private = Ed25519PrivateKey.generate()
+        (self.folder / "priv.pem").write_bytes(private.private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        (self.folder / "pub.pem").write_bytes(private.public_key().public_bytes(
+            Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+        directory = self.folder / "audit"
+        (directory / "evidencias").mkdir(parents=True)
+        (directory / "evidencias/sample").write_text("ok")
+        (directory / "achados.yaml").write_text(yaml.safe_dump(audit()))
+        self.cli("evidence", "create", "audit", "--private-key", "priv.pem")
+        self.cli("report", "audit", code=1)
+        self.cli("report", "audit", "--public-key", "pub.pem")
+        manifest = directory / "evidencias.sha256.json"
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        self.cli("evidence", "verify", "audit", "--public-key", "pub.pem", code=1)
+        self.cli("report", "audit", "--public-key", "pub.pem", code=1)

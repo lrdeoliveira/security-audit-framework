@@ -1,5 +1,5 @@
 # ==============================================================================
-# Security Audit Framework v1.4 — Makefile
+# Security Audit Framework v1.5 — Makefile
 # Automação de varreduras, ingestão, validação e compilação de laudos
 # ==============================================================================
 
@@ -11,7 +11,7 @@ FORMAT ?= md
 
 help:
 	@echo "======================================================================"
-	@echo "  Security Audit Framework v1.4 — Comandos Rápidos"
+	@echo "  Security Audit Framework v1.5 — Comandos Rápidos"
 	@echo "======================================================================"
 	@echo "  make scan REPO=<dir> PROD=<nome>       Executa bootstrap-scan paralelo"
 	@echo "  make scan-fast REPO=<dir> PROD=<nome>  Executa scan rápido (SAST + segredos)"
@@ -73,6 +73,6 @@ test:
 	@$(PYTHON) -m unittest discover -s scripts -p "test_*.py"
 
 clean:
-	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-	@find . -type f -name "*.pyc" -delete 2>/dev/null || true
+	@find scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	@find scripts -type f -name "*.pyc" -delete 2>/dev/null || true
 	@rm -rf .pytest_cache .coverage 2>/dev/null || true

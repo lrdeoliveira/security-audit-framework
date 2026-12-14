@@ -4,7 +4,7 @@ Framework de auditoria de segurança (pentest assistido) para aplicações web,
 infraestrutura e sistemas com **IA / LLM / MCP**. Orientado a prompts +
 automação de alto rendimento, organizado em 4 pilares mais um orquestrador.
 
-> Versão **1.4** — metodologia prompt-driven com automação CLI, ingestão concorrente,
+> Versão **1.5** — metodologia prompt-driven com automação CLI, ingestão concorrente,
 > validação de schema e geração de laudos. Alinhada ao OWASP LLM Top 10 **2025**,
 > OWASP ASVS **5.0** e CVSS **4.0** (ver [`CHANGELOG.md`](CHANGELOG.md)).
 
@@ -35,7 +35,7 @@ python -m pip install -r requirements.txt
 make test
 ```
 
-## Fluxo Automatizado v1.4
+## Fluxo Automatizado v1.5
 
 ```
 make scan (paralelo) ──> make ingest (achados.yaml) ──> DAST/IA ──> make validate ──> make report
@@ -79,7 +79,7 @@ inclusive as que permanecerem em zero.
   recalcula o resumo. A regravação preserva campos extras, mas remove comentários YAML.
 - `make stats` e `make report` retornam erro se a validação falhar.
   Use `make validate AUDIT=...` para localizar os campos inválidos.
-  Cada achado exige um vetor CVSS 4.0 ou 3.1 completo. A CLI verifica
+  Achados confirmados ou corrigidos exigem um vetor CVSS 4.0 ou 3.1 completo. A CLI verifica
   métricas obrigatórias, valores, repetições e ordem no 4.0. Se houver uma
   nota entre parênteses, ela precisa coincidir com a calculada (base no 3.1).
   Exemplo válido: `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H (9.8)`.
@@ -90,6 +90,33 @@ inclusive as que permanecerem em zero.
 - O plano de remediação lista rascunhos e confirmados de severidade baixa a
   crítica. Corrigidos e falsos positivos permanecem no histórico e nas contagens.
 
+### Migração para a versão 1.5
+
+Ative o ambiente e execute `python -m pip install -r requirements.txt`.
+Mantenha uma cópia do YAML antes da migração. Se houver `raw-scans/`, execute
+`make ingest AUDIT=...` para registrar o SHA-256 das fontes. A ingestão
+mantém os registros anteriores e adiciona os novos. Para uma nova rodada,
+use outra pasta. Revise notas preexistentes e remova eventuais valores de
+segredos importados por versões anteriores. Rascunhos e falsos positivos
+aceitam `cvss: null`. Novos rascunhos não recebem vetores estimados.
+A prioridade média dos avisos OSV é provisória e deve passar por triagem.
+
+O campo `ingestao.estado` descreve a leitura das fontes, sem certificar a
+execução dos scanners ou a cobertura do produto.
+
+- **Completa** indica leitura de todos os seis formatos suportados sem os
+  filtros de severidade e diretórios do importador.
+- **Parcial** indica leitura de um subconjunto ou aplicação de filtros.
+  É o resultado esperado com a configuração padrão.
+- **Inconclusiva** indica falha. A CLI retorna código 1 e preserva o YAML
+  anterior. Uma pasta vazia, JSON inválido, duplicado ou desconhecido e
+  mudanças nas fontes após a ingestão bloqueiam o fluxo.
+- **Manual** identifica um registro sem fontes brutas nem bloco de ingestão.
+
+O importador lê relatórios locais do Semgrep, Gitleaks, TruffleHog (NDJSON),
+Trivy, Checkov e OSV. O Trivy inclui dependências, configurações e metadados
+de segredos. Mantenha outros arquivos JSON fora de `raw-scans/`.
+
 ## Laudos, histórico e evidências
 
 Com o ambiente ativado, use as pastas das duas auditorias do mesmo produto.
@@ -97,24 +124,46 @@ Com o ambiente ativado, use as pastas das duas auditorias do mesmo produto.
 ```bash
 anterior=auditorias/minha-app-2026-09-01
 atual=auditorias/minha-app-2026-10-01
-make report AUDIT="$atual" FORMAT=html
-make report AUDIT="$atual" FORMAT=pdf
 python scripts/audit_tool.py compare "$anterior" "$atual" > "$atual/comparacao.json"
 python scripts/audit_tool.py evidence create "$atual"
 python scripts/audit_tool.py evidence verify "$atual"
+make report AUDIT="$atual" FORMAT=html
+make report AUDIT="$atual" FORMAT=pdf
 ```
 
 Os laudos são gerados localmente em `relatorio-final.md` (padrão), `.html`
 ou `.pdf`. O comando `compare` gera JSON com itens novos, ausentes, alterados
-e inalterados. A comparação usa título e localização, recusa pares duplicados
-e acompanha status, severidade, reteste e CVSS. Mudanças no título ou local
-aparecem como saída e entrada. Ausência não comprova correção.
+e inalterados. Defina a mesma `chave` única e estável nos dois registros
+para acompanhar mudanças de título e localização. Sem chave, a comparação
+usa o par título e localização. Nessa situação, uma mudança nesses campos
+aparece como saída e entrada. Pares ambíguos são recusados. Ausência não comprova correção.
 
 Após coletar os arquivos em `evidencias/`, crie o manifesto
 `evidencias.sha256.json` uma única vez. A verificação retorna código 1
 se detectar inclusão, remoção, alteração ou falha de leitura. Links simbólicos
 são recusados. Guarde uma cópia confiável do manifesto em outro local.
 O hash sozinho não autentica o manifesto se alguém puder alterar ambos.
+
+### Assinatura opcional com Ed25519
+
+Se houver arquivos ou referências de evidência, o laudo exige um manifesto
+válido. Sem evidências, omita os comandos de criação e verificação.
+Em uma auditoria nova, para assinar, substitua a criação simples pela
+sequência abaixo. Use uma chave privada Ed25519 PKCS#8 em PEM sem senha,
+com acesso restrito, fora do repositório. Obtenha a chave pública PEM
+de uma fonte confiável independente da pasta da auditoria.
+
+```bash
+python scripts/audit_tool.py evidence create "$atual" --private-key "$PRIVADA"
+python scripts/audit_tool.py evidence verify "$atual" --public-key "$PUBLICA"
+python scripts/audit_tool.py report "$atual" --format pdf --public-key "$PUBLICA"
+```
+
+Sempre informe `--public-key` quando a assinatura for obrigatória. Assim,
+a remoção do arquivo `.sig` também bloqueia a emissão. A assinatura cobre
+os caminhos e hashes do manifesto, não o YAML nem o conteúdo do laudo.
+A CLI rejeita destinos em pastas de evidências ou fontes brutas, extensões
+incompatíveis e arquivos personalizados preexistentes.
 
 ## CI/CD
 

@@ -78,6 +78,7 @@ class TestAuditTool(unittest.TestCase):
     def test_ingest_preserves_extensions_and_recalculates_summary(self):
         (self.test_dir / "raw-scans").mkdir()
         source = self.test_dir / "achados.yaml"
+        (self.test_dir / "raw-scans/gitleaks.json").write_text("[]")
         source.write_text("meta: {produto: Demo, data_inicio: 2026-01-01}\nachados: []\nextra: abc")
         result = self.cli("ingest")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -231,35 +232,16 @@ class TestAuditTool(unittest.TestCase):
         findings = ingest_raw_scans(self.test_dir, min_severity="medio")
         self.assertEqual(len(findings), 1)
 
-        # Salvar achados.yaml
+        result = self.cli("ingest")
+        self.assertEqual(result.returncode, 0, result.stderr)
         achados_file = self.test_dir / "achados.yaml"
-        payload = {
-            "meta": {
-                "produto": "SistemaTeste",
-                "data_inicio": "2026-10-02",
-                "auditor": "Tester",
-                "escopo": "Teste",
-            },
-            "resumo": {
-                "total": 1,
-                "critico": 0,
-                "alto": 1,
-                "medio": 0,
-                "baixo": 0,
-                "info": 0,
-            },
-            "achados": [findings[0].to_dict()],
-        }
-        with open(achados_file, "w", encoding="utf-8") as f:
-            yaml.dump(payload, f)
-
         errors, data = validate_audit_file(achados_file)
         fatal = [e for e in errors if not e.is_warning]
         self.assertEqual(len(fatal), 0, f"Erros inesperados: {fatal}")
 
         # Gerar relatório
         report_md = generate_markdown_report(data)
-        self.assertIn("# Relatório de Auditoria de Segurança — SistemaTeste", report_md)
+        self.assertIn(self.test_dir.name, report_md)
         self.assertIn("AUD-001", report_md)
         self.assertIn("auth.py:12", report_md)
 

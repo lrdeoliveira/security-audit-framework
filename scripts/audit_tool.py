@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 audit_tool.py — Ferramenta unificada de automação do Security Audit Framework
-v1.4 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
+v1.5 — Ingestão automática, validação de schema, geração de laudo e seleção de prompts.
 
 Comandos:
   ingest    Ingere saídas brutas de scanners (semgrep, trivy, gitleaks, trufflehog, checkov, osv)
@@ -15,9 +15,11 @@ Comandos:
 from __future__ import annotations
 
 if __package__:
+    from . import audit_integrity as integrity
     from .audit_records import compare, evidence, validate_cvss
     from .audit_exports import render_html, render_pdf
 else:
+    import audit_integrity as integrity
     from audit_records import compare, evidence, validate_cvss
     from audit_exports import render_html, render_pdf
 
@@ -40,7 +42,7 @@ except ImportError:
 
 
 # ==============================================================================
-# Constantes e Vocabulário Controlado (AUDITORIA.md v1.4)
+# Constantes e Vocabulário Controlado (AUDITORIA.md v1.5)
 # ==============================================================================
 
 VALID_SEVERITIES = {"critico", "alto", "medio", "baixo", "info"}
@@ -57,7 +59,7 @@ SEVERITY_ORDER = {
     "info": 4,
 }
 
-FRAMEWORK_VERSION = "1.4"
+FRAMEWORK_VERSION = "1.5"
 
 
 # ==============================================================================
@@ -101,7 +103,7 @@ class Finding:
     id: str
     titulo: str
     severidade: str
-    cvss: str
+    cvss: Optional[str]
     owasp: str
     cwe: str
     pilar: str
@@ -226,7 +228,7 @@ def map_semgrep_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
         id=f"AUD-{next_id:03d}",
         titulo=title,
         severidade=sev,
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (6.9)" if sev == "medio" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N (9.3)",
+        cvss=None,
         owasp=owasp,
         cwe=cwe,
         pilar="analisar",
@@ -247,13 +249,12 @@ def map_gitleaks_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
     file_path = result.get("File", "")
     line = result.get("StartLine", 1)
     commit = result.get("Commit", "")[:8]
-    secret_redacted = result.get("Secret", "[REDACTED]")
 
     return Finding(
         id=f"AUD-{next_id:03d}",
         titulo=f"[Gitleaks] Possível segredo exposto no histórico: {rule}",
         severidade="alto",
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N (8.7)",
+        cvss=None,
         owasp="A02:2021 - Security Misconfiguration",
         cwe="CWE-798",
         pilar="analisar",
@@ -261,7 +262,7 @@ def map_gitleaks_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
         status="rascunho",
         prompt_origem="02-analisar/analise-de-segredos-e-configuracao-insegura.md",
         localizacao=f"{file_path}:{line} (commit {commit})",
-        descricao=f"Gitleaks detectou correspondência com a regra `{rule}` no commit `{commit}`.\nValor aproximado: `{secret_redacted}`",
+        descricao=f"Gitleaks detectou correspondência com a regra `{rule}` no commit `{commit}`.",
         poc=f"git show {commit}:{file_path}",
         impacto="Exposição de credenciais ou chaves secretas pode permitir acesso indevido a serviços e infraestrutura.",
         remediacao="1. Revogar e rotacionar o segredo imediatamente.\n2. Remover o segredo do histórico git com bfg-repo-cleaner ou git-filter-repo.\n3. Configurar pré-commit hooks com gitleaks.",
@@ -283,7 +284,7 @@ def map_trufflehog_to_finding(result: Dict[str, Any], next_id: int) -> Finding:
         id=f"AUD-{next_id:03d}",
         titulo=f"[TruffleHog] Segredo {detector} {title_suffix}",
         severidade=sev,
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H (10.0)" if verified else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N (8.7)",
+        cvss=None,
         owasp="A02:2021 - Security Misconfiguration",
         cwe="CWE-798",
         pilar="analisar",
@@ -318,13 +319,12 @@ def map_trivy_vuln_to_finding(vuln: Dict[str, Any], target: str, next_id: int) -
     }
     sev = sev_map.get(raw_sev, "medio")
 
-    cvss_str = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N (9.3)" if sev == "critico" else "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N (8.7)"
 
     return Finding(
         id=f"AUD-{next_id:03d}",
         titulo=f"[Trivy/SCA] {vuln_id} em {pkg} {installed}",
         severidade=sev,
-        cvss=cvss_str,
+        cvss=None,
         owasp="A06:2021 - Vulnerable and Outdated Components",
         cwe=cwe,
         pilar="descobrir",
@@ -351,7 +351,7 @@ def map_checkov_to_finding(check: Dict[str, Any], next_id: int) -> Finding:
         id=f"AUD-{next_id:03d}",
         titulo=f"[Checkov/IaC] {cid}: {cname}",
         severidade="medio",
-        cvss="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N (6.9)",
+        cvss=None,
         owasp="A05:2021 - Security Misconfiguration",
         cwe="CWE-16",
         pilar="analisar",
@@ -381,150 +381,120 @@ def ingest_raw_scans(
     """Lê todos os JSONs em audit_dir/raw-scans e retorna uma lista de Findings deduplicados."""
     raw_dir = audit_dir / "raw-scans"
     if not raw_dir.is_dir():
-        print(f"ERRO: pasta raw-scans não encontrada em {audit_dir}", file=sys.stderr)
-        return []
+        raise ValueError("Pasta raw-scans ausente.")
 
     min_sev_rank = SEVERITY_ORDER.get(min_severity.lower(), 2)
 
     findings: List[Finding] = []
-    seen_keys: Set[str] = set()
+    seen_keys = set()
     next_id = 1
 
     # Carregar achados já existentes se houver achados.yaml
     achados_file = audit_dir / "achados.yaml"
     if existing_data is None and achados_file.is_file():
         with achados_file.open(encoding="utf-8") as source:
-            existing_data = yaml.safe_load(source)
+            existing_data = integrity.load_yaml(source)
 
     for item in (existing_data or {}).get("achados", []):
-        seen_keys.add(f"{item.get('titulo', '')}|{item.get('localizacao', '')}")
+        seen_keys.add((item.get("titulo"), item.get("localizacao")))
         match = re.fullmatch(r"AUD-(\d+)", str(item.get("id", "")))
         if match:
             next_id = max(next_id, int(match.group(1)) + 1)
 
-    # 1. Semgrep
-    semgrep_file = raw_dir / "semgrep.json"
-    if semgrep_file.is_file():
+    for path in sorted(raw_dir.glob("*.json")):
         try:
-            with open(semgrep_file, "r", encoding="utf-8") as f:
-                sg_data = json.load(f)
-                for res in sg_data.get("results", []):
-                    path = res.get("path", "")
-                    if skip_vendor and any(v in path for v in ["vendor/", "node_modules/", ".git/"]):
-                        continue
-                    finding = map_semgrep_to_finding(res, next_id)
-                    key = f"{finding.titulo}|{finding.localizacao}"
-                    if key in seen_keys:
-                        continue
-                    if SEVERITY_ORDER.get(finding.severidade, 4) <= min_sev_rank:
-                        findings.append(finding)
-                        seen_keys.add(key)
-                        next_id += 1
-        except Exception as e:
-            print(f"AVISO: falha ao ler semgrep.json: {e}", file=sys.stderr)
-
-    # 2. Gitleaks
-    gitleaks_file = raw_dir / "gitleaks.json"
-    if gitleaks_file.is_file():
-        try:
-            with open(gitleaks_file, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                if content and content != "[]":
-                    gl_data = json.loads(content)
-                    if isinstance(gl_data, list):
-                        for item in gl_data:
-                            fpath = item.get("File", "")
-                            if skip_vendor and any(v in fpath for v in ["vendor/", "node_modules/"]):
-                                continue
-                            finding = map_gitleaks_to_finding(item, next_id)
-                            key = f"{finding.titulo}|{finding.localizacao}"
-                            if key in seen_keys:
-                                continue
-                            if SEVERITY_ORDER.get(finding.severidade, 4) <= min_sev_rank:
-                                findings.append(finding)
-                                seen_keys.add(key)
-                                next_id += 1
-        except Exception as e:
-            print(f"AVISO: falha ao ler gitleaks.json: {e}", file=sys.stderr)
-
-    # 3. TruffleHog (NDJSON)
-    th_file = raw_dir / "trufflehog.json"
-    if th_file.is_file():
-        try:
-            with open(th_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                        fpath = obj.get("SourceMetadata", {}).get("Data", {}).get("Filesystem", {}).get("file", "")
-                        if skip_vendor and any(v in fpath for v in ["vendor/", "node_modules/"]):
-                            continue
-                        finding = map_trufflehog_to_finding(obj, next_id)
-                        key = f"{finding.titulo}|{finding.localizacao}"
-                        if key in seen_keys:
-                            continue
-                        if SEVERITY_ORDER.get(finding.severidade, 4) <= min_sev_rank:
-                            findings.append(finding)
-                            seen_keys.add(key)
-                            next_id += 1
-                    except json.JSONDecodeError:
-                        continue
-        except Exception as e:
-            print(f"AVISO: falha ao ler trufflehog.json: {e}", file=sys.stderr)
-
-    # 4. Trivy
-    trivy_file = raw_dir / "trivy.json"
-    if trivy_file.is_file():
-        try:
-            with open(trivy_file, "r", encoding="utf-8") as f:
-                tr_data = json.load(f)
-                for res in tr_data.get("Results", []):
-                    target = res.get("Target", "")
-                    if skip_vendor and any(v in target for v in ["vendor/", "node_modules/"]):
-                        continue
-                    for v in res.get("Vulnerabilities", []):
-                        finding = map_trivy_vuln_to_finding(v, target, next_id)
-                        key = f"{finding.titulo}|{finding.localizacao}"
-                        if key in seen_keys:
-                            continue
-                        if SEVERITY_ORDER.get(finding.severidade, 4) <= min_sev_rank:
-                            findings.append(finding)
-                            seen_keys.add(key)
-                            next_id += 1
-        except Exception as e:
-            print(f"AVISO: falha ao ler trivy.json: {e}", file=sys.stderr)
-
-    # 5. Checkov
-    checkov_file = raw_dir / "checkov.json"
-    if checkov_file.is_file():
-        try:
-            with open(checkov_file, "r", encoding="utf-8") as f:
-                ck_data = json.load(f)
-                check_lists = []
-                if isinstance(ck_data, list):
-                    for sub in ck_data:
-                        check_lists.extend(sub.get("results", {}).get("failed_checks", []))
-                elif isinstance(ck_data, dict):
-                    check_lists.extend(ck_data.get("results", {}).get("failed_checks", []))
-
-                for check in check_lists:
-                    fpath = check.get("file_path", "")
-                    if skip_vendor and any(v in fpath for v in ["vendor/", "node_modules/"]):
-                        continue
-                    finding = map_checkov_to_finding(check, next_id)
-                    key = f"{finding.titulo}|{finding.localizacao}"
-                    if key in seen_keys:
-                        continue
-                    if SEVERITY_ORDER.get(finding.severidade, 4) <= min_sev_rank:
-                        findings.append(finding)
-                        seen_keys.add(key)
-                        next_id += 1
-        except Exception as e:
-            print(f"AVISO: falha ao ler checkov.json: {e}", file=sys.stderr)
-
+            for finding in read_records(path):
+                if skip_vendor and any(part in finding.localizacao for part in ("vendor/", "node_modules/", ".git/")):
+                    continue
+                key = (finding.titulo, finding.localizacao)
+                if key not in seen_keys and SEVERITY_ORDER[finding.severidade] <= min_sev_rank:
+                    finding.id = f"AUD-{next_id:03d}"
+                    findings.append(finding)
+                    seen_keys.add(key)
+                    next_id += 1
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise ValueError(f"Ingestão inconclusiva. Revise {path.name} ({type(exc).__name__}).") from exc
     return findings
+
+
+def rows(value):
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ValueError("Lista de objetos esperada.")
+    return value
+
+
+def required(item, key):
+    value = item[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Campo ausente ou inválido.")
+    return value
+
+
+def read_records(path):
+    """Importa metadados de relatórios locais sem copiar valores de segredos."""
+    kind = path.stem
+    if kind == "trufflehog":
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                if line.strip():
+                    record = integrity.parse_json(line)
+                    required(record, "DetectorName")
+                    yield map_trufflehog_to_finding(record, 0)
+        return
+    data = integrity.parse_json(path.read_text(encoding="utf-8"))
+    if kind == "semgrep":
+        if data.get("errors"):
+            raise ValueError("Resultados incompletos.")
+        for item in rows(data["results"]):
+            required(item, "check_id")
+            required(item, "path")
+            yield map_semgrep_to_finding(item, 0)
+    elif kind == "gitleaks":
+        for item in rows(data):
+            required(item, "File")
+            required(item, "RuleID")
+            yield map_gitleaks_to_finding(item, 0)
+    elif kind == "checkov":
+        for group in rows(data if isinstance(data, list) else [data]):
+            if group["results"].get("parsing_errors"):
+                raise ValueError("Resultados incompletos.")
+            for item in rows(group["results"]["failed_checks"]):
+                required(item, "check_id")
+                required(item, "file_path")
+                yield map_checkov_to_finding(item, 0)
+    elif kind == "trivy":
+        for group in rows(data["Results"]):
+            target = required(group, "Target")
+            for item in rows(group.get("Vulnerabilities", [])):
+                required(item, "VulnerabilityID")
+                required(item, "PkgName")
+                yield map_trivy_vuln_to_finding(item, target, 0)
+            for category, field in (("Secrets", "RuleID"), ("Misconfigurations", "ID")):
+                for item in rows(group.get(category, [])):
+                    code = required(item, field)
+                    line = item.get("StartLine") or item.get("CauseMetadata", {}).get("StartLine")
+                    severity = {"CRITICAL": "critico", "HIGH": "alto", "LOW": "baixo",
+                                "UNKNOWN": "info"}.get(item.get("Severity"), "medio")
+                    yield Finding(id="", titulo=f"[Trivy/{category}] {code}", severidade=severity,
+                                  cvss=None, owasp="", cwe="", pilar="analisar",
+                                  localizacao=f"{target}:{line}" if line else target,
+                                  descricao=f"Registro {category} do Trivy, regra {code}.",
+                                  remediacao="Revisar a ocorrência e documentar a correção na triagem.")
+    elif kind == "osv":
+        for group in rows(data["results"]):
+            source = required(group["source"], "path")
+            for package in rows(group["packages"]):
+                name = required(package["package"], "name")
+                version = package["package"].get("version", "")
+                for advisory in rows(package["vulnerabilities"]):
+                    code = required(advisory, "id")
+                    yield Finding(id="", titulo=f"[OSV] {code} em {name}", severidade="medio",
+                                  cvss=None, owasp="", cwe="", pilar="descobrir",
+                                  localizacao=f"{source} ({name}@{version})",
+                                  descricao=f"Aviso {code} associado a {name}. Prioridade provisória.",
+                                  remediacao="Confirmar versão afetada e revisar a atualização da dependência.")
+    else:
+        raise ValueError("Fonte não suportada.")
 
 
 def execute_ingest(args: argparse.Namespace) -> int:
@@ -537,12 +507,15 @@ def execute_ingest(args: argparse.Namespace) -> int:
 
     achados_file = audit_dir / "achados.yaml"
     existing_data: Dict[str, Any] = {}
+    if achados_file.is_symlink():
+        raise ValueError("Arquivo de achados simbólico.")
     if achados_file.exists():
         errors, existing_data = validate_audit_file(achados_file, check_summary=False)
         if any(not e.is_warning for e in errors):
             print("ERRO: corrija achados.yaml com validate antes da ingestão.", file=sys.stderr)
             return 1
 
+    sources = integrity.snapshot(audit_dir)
     new_findings = ingest_raw_scans(
         audit_dir=audit_dir,
         min_severity=args.min_severity,
@@ -557,9 +530,6 @@ def execute_ingest(args: argparse.Namespace) -> int:
     if len(new_findings) > 5:
         print(f"  ... e mais {len(new_findings) - 5} achados.")
 
-    if args.dry_run:
-        print(colorize("\n[Dry-run] Nenhuma alteração gravada.", Colors.YELLOW))
-        return 0
 
     meta = existing_data.get("meta") or {
         "produto": re.sub(r"-\d{4}-\d{2}-\d{2}$", "", audit_dir.name),
@@ -588,14 +558,26 @@ def execute_ingest(args: argparse.Namespace) -> int:
         "observacao": "Ingestão automatizada de raw-scans.",
     }
 
+    if sources != integrity.snapshot(audit_dir):
+        raise ValueError("Fontes alteradas durante a ingestão.")
+    record = {"fontes": sources, "minimo": args.min_severity, "inclui_vendor": args.include_vendor}
+    record["estado"] = integrity.coverage(record)
     payload = {
         **existing_data,
+        "ingestao": record,
         "meta": meta,
         "resumo": counts,
         "cobertura": cobertura,
         "achados": all_findings,
     }
 
+    problems, _ = validate_data(payload)
+    if problems:
+        raise ValueError(f"Registro inválido após importação: {problems[0].field}")
+    print(f"Ingestão {record['estado']}. Fontes lidas: {', '.join(sources)}")
+    if args.dry_run:
+        print("[Dry-run] Nenhuma alteração gravada.")
+        return 0
     try:
         write_atomic(achados_file, yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, indent=2))
     except OSError as exc:
@@ -640,14 +622,28 @@ def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple
 
     try:
         with open(file_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = integrity.load_yaml(f)
     except Exception as e:
         errors.append(ValidationError("Geral", "yaml_syntax", f"Erro de sintaxe YAML: {e}"))
         return errors, {}
 
+    errors, data = validate_data(data, check_summary=check_summary)
+    if check_summary and not errors and file_path.name == "achados.yaml":
+        try:
+            integrity.check_sources(file_path.parent, data)
+        except (OSError, ValueError) as exc:
+            errors.append(ValidationError("Geral", "ingestao", str(exc)))
+    return errors, data
+
+
+def validate_data(data, *, check_summary=True):
+    errors = []
     if not isinstance(data, dict):
         errors.append(ValidationError("Geral", "root", "O arquivo deve ser um dicionário YAML"))
         return errors, {}
+
+    if "ingestao" in data and not isinstance(data["ingestao"], dict):
+        errors.append(ValidationError("Geral", "ingestao", "Ingestão inválida"))
 
     # Validar meta
     meta = data.get("meta")
@@ -716,6 +712,8 @@ def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple
             if item.get(optional) is not None and not isinstance(item[optional], str):
                 errors.append(ValidationError(str(fid), optional, f"Campo '{optional}' deve ser texto ou null"))
 
+        if item.get("cvss") is None and st in {"rascunho", "falso_positivo"}:
+            continue
         try:
             validate_cvss(item.get("cvss"))
         except ValueError as exc:
@@ -725,8 +723,19 @@ def validate_audit_file(file_path: Path, *, check_summary: bool = True) -> Tuple
     for item in achados:
         if isinstance(item, dict):
             deriva = item.get("deriva_de")
-            if deriva and str(deriva) not in known_ids:
+            if deriva is not None and (not isinstance(deriva, str) or deriva not in known_ids):
                 errors.append(ValidationError(str(item.get("id")), "deriva_de", f"deriva_de referencia ID inexistente: '{deriva}'"))
+
+    for fid in integrity.cycles(achados):
+        errors.append(ValidationError(fid, "deriva_de", "Referência circular"))
+    keys = set()
+    for item in achados:
+        if isinstance(item, dict) and "chave" in item:
+            key = item["chave"]
+            if not isinstance(key, str) or not key.strip() or key.strip() != key or key in keys:
+                errors.append(ValidationError(str(item.get("id")), "chave", "Chave inválida ou repetida"))
+            else:
+                keys.add(key)
 
     # A ingestão recalcula o resumo após incorporar novos registros.
     if not check_summary:
@@ -807,6 +816,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         "",
         "| Campo | Valor |",
         "|-------|-------|",
+        f"| **Ingestão** | {data.get('ingestao', {}).get('estado', 'manual')} |",
         f"| **Produto** | {produto} |",
         f"| **Período** | {dt_inicio} a {dt_fim} |",
         f"| **Auditor** | {auditor} |",
@@ -854,7 +864,7 @@ def generate_markdown_report(data: Dict[str, Any]) -> str:
         title = a.get("titulo", "Achado")
         sev = str(a.get("severidade", "info")).upper()
         status = str(a.get("status", "rascunho")).upper()
-        cvss = a.get("cvss", "N/A")
+        cvss = a.get("cvss") or "Sem avaliação"
         owasp = a.get("owasp", "N/A")
         cwe = a.get("cwe", "N/A")
         loc = a.get("localizacao", "N/A")
@@ -957,8 +967,12 @@ def execute_report(args: argparse.Namespace) -> int:
             print(f"  [{error.finding_id}] {error.field}: {error.message}", file=sys.stderr)
         return 1
 
-    if output_file.exists() and output_file.samefile(achados_file):
-        print("ERRO: o laudo não pode substituir o arquivo de achados.", file=sys.stderr)
+    try:
+        if achados_file.name != "achados.yaml":
+            integrity.check_sources(achados_file.parent, data)
+        integrity.report_guard(achados_file, output_file, args.format, data, args.public_key, evidence)
+    except (OSError, ValueError) as exc:
+        print(f"ERRO: {exc}", file=sys.stderr)
         return 1
 
     try:
@@ -1059,7 +1073,7 @@ def execute_select(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="audit_tool.py — Automação do Security Audit Framework v1.4",
+        description="audit_tool.py — Automação do Security Audit Framework v1.5",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1084,9 +1098,12 @@ def main() -> int:
     comparison = subparsers.add_parser("compare", help="Comparar auditorias do mesmo produto")
     comparison.add_argument("anterior", type=Path)
     comparison.add_argument("atual", type=Path)
-    integrity = subparsers.add_parser("evidence", help="Criar ou verificar manifesto SHA-256")
-    integrity.add_argument("action", choices=["create", "verify"])
-    integrity.add_argument("directory", type=Path)
+    p_integrity = subparsers.add_parser("evidence", help="Criar ou verificar manifesto SHA-256")
+    p_integrity.add_argument("action", choices=["create", "verify"])
+    p_integrity.add_argument("directory", type=Path)
+    p_integrity.add_argument("--private-key", type=Path)
+    p_integrity.add_argument("--public-key", type=Path)
+    p_report.add_argument("--public-key", type=Path)
 
     # Subcomando: stats
     p_stats = subparsers.add_parser("stats", help="Exibir resumo tabular dos achados no terminal")
@@ -1100,8 +1117,10 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.command == "ingest":
+            return execute_ingest(args)
         if args.command == "evidence":
-            return evidence(args.directory, args.action)
+            return evidence(args.directory, args.action, private_key=args.private_key, public_key=args.public_key)
         if args.command == "compare":
             records = []
             for path in (args.anterior, args.atual):
@@ -1116,9 +1135,7 @@ def main() -> int:
         print(f"ERRO: {exc}", file=sys.stderr)
         return 1
 
-    if args.command == "ingest":
-        return execute_ingest(args)
-    elif args.command == "validate":
+    if args.command == "validate":
         return execute_validate(args)
     elif args.command == "report":
         return execute_report(args)

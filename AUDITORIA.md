@@ -2,7 +2,7 @@
 
 Framework proprietário para auditorias web, infraestrutura e sistemas com IA/LLM/MCP.
 
-> Versão **1.4** — automação CLI (`scripts/audit_tool.py`), bootstrap-scan concorrente/paralelo,
+> Versão **1.5** — automação CLI (`scripts/audit_tool.py`), bootstrap-scan concorrente/paralelo,
 > validação estrita de schema, seleção de prompts e compilação de laudos;
 > currency OWASP LLM Top 10 **2025**, OWASP ASVS **5.0**, CVSS **4.0**;
 > ver o histórico em [`CHANGELOG.md`](CHANGELOG.md).
@@ -156,7 +156,8 @@ Todos os achados confirmados devem ser registrados em YAML seguindo `[templates/
 | `id`            | `AUD-001`                                          | Identificador sequencial             |
 | `titulo`        | string                                             | Título descritivo e específico       |
 | `severidade`    | critico | alto | medio | baixo | info              | Classificação de risco               |
-| `cvss`          | string                                             | Score e vetor CVSS 4.0 (3.1 aceito)  |
+| `cvss` | string ou null | Vetor 4.0 ou 3.1. Null apenas em rascunhos e falsos positivos. |
+| `chave` | string única opcional | Identificador estável entre auditorias do mesmo produto. |
 | `owasp`         | string                                             | OWASP Top 10 (2021/2025) ou OWASP LLM Top 10 (2025) |
 | `cwe`           | string                                             | CWE-ID quando aplicável              |
 | `pilar`         | descobrir | analisar | validar                     | Pilar de origem                      |

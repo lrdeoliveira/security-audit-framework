@@ -1,6 +1,6 @@
 # AGENTS.md — Instruções para Agentes Autônomos (Antigravity / Claude Code / Cursor / Codex)
 
-Este repositório é o **Security Audit Framework v1.4**, uma metodologia assistida por automação e orientada a prompts para auditorias de segurança web, cloud, infra e sistemas de IA/LLM/MCP.
+Este repositório é o **Security Audit Framework v1.5**, uma metodologia assistida por automação e orientada a prompts para auditorias de segurança web, cloud, infra e sistemas de IA/LLM/MCP.
 
 Ao atuar como agente neste repositório ou utilizando este framework para auditar um alvo, siga estritamente estas diretrizes.
 
@@ -79,7 +79,7 @@ make report AUDIT=auditorias/{produto}-{data}
 2. `severidade`: Exclusivamente `critico`, `alto`, `medio`, `baixo` ou `info`.
 3. `status`: Exclusivamente `rascunho`, `confirmado`, `falso_positivo` ou `corrigido`.
 4. `reteste`: Exclusivamente `pendente`, `aprovado` ou `reprovado`.
-5. `cvss`: Padrão `CVSS:4.0/...` (ou `CVSS:3.1/...`).
+5. `cvss`: Aceita null apenas em rascunhos e falsos positivos. Padrão `CVSS:4.0/...` (ou `CVSS:3.1/...`).
 6. `deriva_de`: Se preenchido, deve apontar para um `id` existente no mesmo arquivo.
 7. `resumo`: Os totais declarados (`total`, `critico`, `alto`, `medio`, `baixo`, `info`) devem bater com o somatório exato da lista `achados`.
 
