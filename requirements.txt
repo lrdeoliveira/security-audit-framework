@@ -1,0 +1,6 @@
+PyYAML==6.0.3
+cvss==3.6
+reportlab==4.4.10
+markdown-it-py==3.0.0
+cryptography==46.0.7
+pypdf==6.21.4
